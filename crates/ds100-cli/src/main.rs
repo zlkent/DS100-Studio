@@ -51,6 +51,33 @@ enum Commands {
     Disconnect,
     /// Query device info and protocol diagnostics
     Info,
+    /// Query full direct oscilloscope & signal generator state (CMD_CONTROL)
+    State,
+    /// Set an oscilloscope or menu parameter directly via CMD_CONTROL (no screenshots)
+    Set {
+        /// Parameter name: timebase_ui, ch_enable, vdiv, coupling, probe, offset, invert, trigger_mode, trigger_edge, trigger_source, trigger_level, max_speed, timebase_mode, lang, persistence, math_mode, backlight
+        param: String,
+        /// Parameter value (e.g. dc/ac, 1x/10x/100x, auto/normal/single, rising/falling, zh/en, or numeric)
+        value: String,
+        /// Target channel (1=CH A, 2=CH B) for per-channel parameters
+        #[arg(long)]
+        ch: Option<u8>,
+    },
+    /// Configure built-in DS100 signal generator directly via CMD_CONTROL
+    Siggen {
+        /// Waveform: off, sine, square, triangle, sawtooth
+        #[arg(long)]
+        wave: Option<String>,
+        /// Frequency in Hz
+        #[arg(long)]
+        freq: Option<u32>,
+        /// Peak amplitude in Volts (0.1..3.0)
+        #[arg(long)]
+        amp: Option<f32>,
+        /// Duty cycle in percent (1..99, square wave)
+        #[arg(long)]
+        duty: Option<f32>,
+    },
     /// Execute a named quick action (auto, run_pause, channel, center_exit, time_up, time_down, range_up, range_down, left, right, up, down, ...)
     Action {
         name: String,
@@ -286,6 +313,41 @@ async fn main() -> Result<()> {
         Commands::Info => {
             let base = discover_bridge(url_ref)?;
             let val = http_get_json(&format!("{base}/info"))?;
+            print_json(&val)
+        }
+        Commands::State => {
+            let base = discover_bridge(url_ref)?;
+            let val = http_get_json(&format!("{base}/state"))?;
+            print_json(&val)
+        }
+        Commands::Set { param, value, ch } => {
+            let base = discover_bridge(url_ref)?;
+            let val = http_post_json(
+                &format!("{base}/control"),
+                json!({
+                    "param": param,
+                    "value": value,
+                    "ch": ch,
+                }),
+            )?;
+            print_json(&val)
+        }
+        Commands::Siggen {
+            wave,
+            freq,
+            amp,
+            duty,
+        } => {
+            let base = discover_bridge(url_ref)?;
+            let val = http_post_json(
+                &format!("{base}/siggen"),
+                json!({
+                    "wave": wave,
+                    "freq_hz": freq,
+                    "amp_v": amp,
+                    "duty_pct": duty,
+                }),
+            )?;
             print_json(&val)
         }
         Commands::Action { name, repeat } => {

@@ -1,8 +1,8 @@
 //! Axum HTTP Bridge server for AI Skill & CLI integration.
 
 use crate::{
-    list_atk_files_json, ActivityEntry, BridgeController, ConnectOutcome, InputStepReq,
-    ScreenshotResult, WaveformResponse, BRIDGE_PORT_END, BRIDGE_PORT_START,
+    list_atk_files_json, parse_gen_wave_str, ActivityEntry, BridgeController, ConnectOutcome,
+    InputStepReq, ScreenshotResult, WaveformResponse, BRIDGE_PORT_END, BRIDGE_PORT_START,
 };
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
@@ -11,7 +11,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use ds100_core::transport::{SignalConfig, SignalKind, SimulatorStateSnapshot};
 use ds100_core::{
-    analyze_waveform, load_csv, DeviceInfo, DiagnosticsSnapshot, QuickActionId, WaveformAnalysis,
+    analyze_waveform, load_csv, DeviceInfo, DiagnosticsSnapshot, QuickActionId, ScopeState,
+    WaveformAnalysis,
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -413,6 +414,84 @@ async fn get_logs(State(st): State<AppState>) -> Json<Vec<ActivityEntry>> {
     Json(st.ctrl.logs())
 }
 
+async fn get_state(State(st): State<AppState>) -> Result<Json<ScopeState>, ApiError> {
+    let state = st.ctrl.get_scope_state("ai-bridge").await.map_err(bad_req)?;
+    Ok(Json(state))
+}
+
+#[derive(Deserialize)]
+struct ControlReq {
+    action: Option<u16>,
+    #[serde(default)]
+    a: u16,
+    #[serde(default)]
+    b: u16,
+    #[serde(default)]
+    c: u16,
+    param: Option<String>,
+    ch: Option<u8>,
+    value: Option<serde_json::Value>,
+}
+
+async fn post_control(
+    State(st): State<AppState>,
+    Json(req): Json<ControlReq>,
+) -> Result<Json<ScopeState>, ApiError> {
+    let state = if let Some(action) = req.action {
+        st.ctrl
+            .scope_control(action, req.a, req.b, req.c, "ai-bridge")
+            .await
+            .map_err(bad_req)?
+    } else if let Some(param) = req.param {
+        let val_str = match req.value {
+            Some(serde_json::Value::String(s)) => s,
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            Some(serde_json::Value::Bool(v)) => v.to_string(),
+            _ => return Err(bad_req("Control request requires `value`.")),
+        };
+        st.ctrl
+            .set_scope_param(&param, req.ch, &val_str, "ai-bridge")
+            .await
+            .map_err(bad_req)?
+    } else {
+        return Err(bad_req(
+            "Control request requires either `action` or `param` + `value`.",
+        ));
+    };
+    Ok(Json(state))
+}
+
+#[derive(Deserialize)]
+struct SiggenReq {
+    wave: Option<serde_json::Value>,
+    freq_hz: Option<u32>,
+    amp_v: Option<f32>,
+    duty_pct: Option<f32>,
+}
+
+async fn post_siggen(
+    State(st): State<AppState>,
+    Json(req): Json<SiggenReq>,
+) -> Result<Json<ScopeState>, ApiError> {
+    let wave = match req.wave {
+        Some(serde_json::Value::String(s)) => Some(parse_gen_wave_str(&s).map_err(bad_req)?),
+        Some(serde_json::Value::Number(n)) => {
+            let v = n
+                .as_u64()
+                .ok_or_else(|| bad_req("Invalid numeric waveform index."))?;
+            Some(v.min(4) as u8)
+        }
+        None => None,
+        _ => return Err(bad_req("Invalid `wave` value.")),
+    };
+    let state = st
+        .ctrl
+        .set_siggen(wave, req.freq_hz, req.amp_v, req.duty_pct, "ai-bridge")
+        .await
+        .map_err(bad_req)?;
+    Ok(Json(state))
+}
+
 pub fn build_router(ctrl: Arc<BridgeController>, port: u16) -> Router {
     let state = AppState { ctrl, port };
     Router::new()
@@ -420,6 +499,9 @@ pub fn build_router(ctrl: Arc<BridgeController>, port: u16) -> Router {
         .route("/connect", post(post_connect))
         .route("/disconnect", post(post_disconnect))
         .route("/info", get(get_info))
+        .route("/state", get(get_state))
+        .route("/control", post(post_control))
+        .route("/siggen", post(post_siggen))
         .route("/action", post(post_action))
         .route("/input", post(post_input))
         .route("/screenshot", get(get_screenshot))
@@ -508,6 +590,28 @@ mod tests {
                 .as_f64()
                 .unwrap()
                 > 1.0);
+
+            let st: serde_json::Value = ureq::get(&format!("{base}/state")).call()?.into_json()?;
+            assert_eq!(st["version"], 1);
+
+            let ctrl_res: serde_json::Value = ureq::post(&format!("{base}/control"))
+                .send_json(serde_json::json!({"param": "probe", "ch": 1, "value": "10x"}))?
+                .into_json()?;
+            assert_eq!(ctrl_res["ch1_probe"], 3);
+
+            let sg_res: serde_json::Value = ureq::post(&format!("{base}/siggen"))
+                .send_json(serde_json::json!({
+                    "wave": "square",
+                    "freq_hz": 25000,
+                    "amp_v": 2.5,
+                    "duty_pct": 40.0
+                }))?
+                .into_json()?;
+            assert_eq!(sg_res["gen_wave"], 2);
+            assert_eq!(sg_res["gen_freq_hz"], 25000);
+            assert!((sg_res["gen_amp_v"].as_f64().unwrap() - 2.5).abs() < 0.05);
+            assert!((sg_res["gen_duty_pct"].as_f64().unwrap() - 40.0).abs() < 0.2);
+
             let _ = std::fs::remove_dir_all(&tmp);
             Ok(())
         })

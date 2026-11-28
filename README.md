@@ -134,8 +134,11 @@ With `ds100-gui` running (or headless via `ds100-cli serve --demo`):
 ```bash
 ds100-cli health
 ds100-cli connect --mode auto
+ds100-cli state                     # Query live oscilloscope, menu & signal generator state
+ds100-cli set coupling dc --ch 1    # Configure channel/trigger/menu directly (no screenshots)
+ds100-cli siggen --wave square --freq 10000 --amp 2.5 --duty 40
+ds100-cli waveform --count 2000     # Read calibrated DMA samples + DSP metrics JSON
 ds100-cli action auto
-ds100-cli action time_down --repeat 2
 ds100-cli inspect                   # Saves PNG screenshot + prints trace & DSP metrics JSON
 ds100-cli files                     # Lists CSV/BMP files on ATK-DSO drive
 ds100-cli csv-analyze /path/to/WAVE0001.CSV

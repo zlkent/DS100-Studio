@@ -136,8 +136,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```bash
 ds100-cli health
 ds100-cli connect --mode auto
+ds100-cli state                     # 查询示波器、菜单与信号发生器完整状态（无需截图）
+ds100-cli set coupling dc --ch 1    # 直接下发通道 / 触发 / 菜单参数设置
+ds100-cli siggen --wave square --freq 10000 --amp 2.5 --duty 40
+ds100-cli waveform --count 2000     # 直接拉取硬件 DMA 波形流与 DSP 测量指标
 ds100-cli action auto
-ds100-cli action time_down --repeat 2
 ds100-cli inspect                   # 保存高清 PNG 截图并输出波形/测量 JSON
 ds100-cli files                     # 列出 ATK-DSO 盘上的 CSV/BMP 文件
 ds100-cli csv-analyze E:\WAVE0001.CSV

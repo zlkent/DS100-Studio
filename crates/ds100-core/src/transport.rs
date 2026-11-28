@@ -1,9 +1,9 @@
 //! Transport abstraction and high-fidelity interactive DS100 simulator.
 
 use crate::protocol::{
-    make_response, DeviceInfo, InputConfig, ProtocolError, CMD_INFO, CMD_INPUT_STATE,
-    CMD_SCREEN_READ, CMD_SET_RUN, CMD_WAVE_READ, ENC_RAW565, KEY_A, KEY_E, KEY_M, KEY_P,
-    SCREEN_HEIGHT, SCREEN_TILE_HEADER_SIZE, SCREEN_WIDTH, WAVE_HEADER_SIZE,
+    ctrl_action, make_response, DeviceInfo, InputConfig, ProtocolError, CMD_CONTROL, CMD_INFO,
+    CMD_INPUT_STATE, CMD_SCREEN_READ, CMD_SET_RUN, CMD_WAVE_READ, ENC_RAW565, KEY_A, KEY_E, KEY_M,
+    KEY_P, SCREEN_HEIGHT, SCREEN_TILE_HEADER_SIZE, SCREEN_WIDTH, WAVE_HEADER_SIZE,
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
@@ -168,6 +168,24 @@ pub struct SimulatorShared {
     pub h_offset_div: f32,
     pub menu_open: bool,
     pub signals: [SignalConfig; 2],
+    pub ch_enabled: [bool; 2],
+    pub trigger_mode: u8,
+    pub trigger_source: u8,
+    pub trigger_edge: u8,
+    pub trigger_level: i16,
+    pub timebase_mode: u8,
+    pub max_speed: u8,
+    pub lang: u8,
+    pub ch_coupling_dc: [bool; 2],
+    pub ch_probe: [u8; 2],
+    pub ch_invert: [bool; 2],
+    pub persistence: u8,
+    pub math_mode: u8,
+    pub backlight_pct: u8,
+    pub gen_wave: u8,
+    pub gen_freq_hz: u32,
+    pub gen_amp_v: f32,
+    pub gen_duty_x100: i16,
 }
 
 impl Default for SimulatorShared {
@@ -181,6 +199,24 @@ impl Default for SimulatorShared {
             h_offset_div: 0.0,
             menu_open: false,
             signals: [SignalConfig::default_ch_a(), SignalConfig::default_ch_b()],
+            ch_enabled: [true, true],
+            trigger_mode: 0,
+            trigger_source: 1,
+            trigger_edge: 1,
+            trigger_level: 0,
+            timebase_mode: 0,
+            max_speed: 1,
+            lang: 0,
+            ch_coupling_dc: [true, true],
+            ch_probe: [0, 0],
+            ch_invert: [false, false],
+            persistence: 0,
+            math_mode: 0,
+            backlight_pct: 80,
+            gen_wave: 1,
+            gen_freq_hz: 1_000,
+            gen_amp_v: 2.8,
+            gen_duty_x100: 5_000,
         }
     }
 }
@@ -447,7 +483,62 @@ impl SimulatorShared {
             h_offset_div: self.h_offset_div,
             menu_open: self.menu_open,
             signals: self.signals.clone(),
+            ch_enabled: self.ch_enabled,
+            trigger_mode: self.trigger_mode,
+            trigger_source: self.trigger_source,
+            trigger_edge: self.trigger_edge,
+            trigger_level: self.trigger_level,
+            timebase_mode: self.timebase_mode,
+            max_speed: self.max_speed,
+            lang: self.lang,
+            ch_coupling_dc: self.ch_coupling_dc,
+            ch_probe: self.ch_probe,
+            ch_invert: self.ch_invert,
+            persistence: self.persistence,
+            math_mode: self.math_mode,
+            backlight_pct: self.backlight_pct,
+            gen_wave: self.gen_wave,
+            gen_freq_hz: self.gen_freq_hz,
+            gen_amp_v: self.gen_amp_v,
+            gen_duty_x100: self.gen_duty_x100,
         }
+    }
+
+    fn encode_scope_state(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        out[0] = 1;
+        out[1] = (if self.ch_enabled[0] { 1 } else { 0 })
+            | (if self.ch_enabled[1] { 2 } else { 0 })
+            | (if self.math_mode != 0 { 4 } else { 0 });
+        out[2] = self.trigger_mode;
+        out[3] = self.trigger_source;
+        out[4] = self.trigger_edge;
+        out[5] = self.timebase_mode;
+        out[6] = self.max_speed;
+        out[7] = self.lang;
+        out[8..10].copy_from_slice(&(self.timebase_idx as i16).to_le_bytes());
+        out[10] = self.timebase_idx as u8;
+        out[11] = u8::from(self.ch_coupling_dc[0]);
+        out[12] = u8::from(self.ch_coupling_dc[1]);
+        out[13] = self.ch_probe[0];
+        out[14] = self.ch_probe[1];
+        out[15] = u8::from(self.ch_invert[0]);
+        out[16] = u8::from(self.ch_invert[1]);
+        out[17] = self.ch_scale_idx[0] as u8;
+        out[18] = self.ch_scale_idx[1] as u8;
+        out[19] = self.persistence;
+        out[20..22].copy_from_slice(&((self.ch_offset_div[0] * 25.0) as i16).to_le_bytes());
+        out[22..24].copy_from_slice(&((self.ch_offset_div[1] * 25.0) as i16).to_le_bytes());
+        out[24..26].copy_from_slice(&self.trigger_level.to_le_bytes());
+        out[26] = self.math_mode;
+        out[27] = self.gen_wave;
+        out[28..32].copy_from_slice(&self.gen_freq_hz.to_le_bytes());
+        out[32..36].copy_from_slice(&self.gen_amp_v.to_le_bytes());
+        out[36..38].copy_from_slice(&self.gen_duty_x100.to_le_bytes());
+        let sr_hz: u32 = if self.max_speed != 0 { 200_000_000 } else { 100_000_000 };
+        out[38..42].copy_from_slice(&sr_hz.to_le_bytes());
+        out[42..46].copy_from_slice(&(self.backlight_pct as f32 / 100.0).to_le_bytes());
+        out
     }
 }
 
@@ -483,6 +574,7 @@ impl Transport for SimulatorTransport {
                         "waveform".into(),
                         "run".into(),
                         "input".into(),
+                        "control".into(),
                     ],
                     draw_stream: None,
                     screen_stream: None,
@@ -652,6 +744,139 @@ impl Transport for SimulatorTransport {
                 }
                 self.shared.lock().unwrap().running = a == 1;
                 make_response(command, sequence, &[a as u8], false)
+            }
+            CMD_CONTROL => {
+                let mut st = self.shared.lock().unwrap();
+                let ch_idx = match b {
+                    1 => Some(0usize),
+                    2 => Some(1usize),
+                    _ => None,
+                };
+                match a {
+                    ctrl_action::GET_STATE => {}
+                    ctrl_action::SET_TIMEBASE_UI => {
+                        st.timebase_idx = (b as usize).min(TIMEBASE_TABLE_US.len() - 1);
+                    }
+                    ctrl_action::SET_CHANNEL_ENABLE => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_enabled[idx] = c != 0;
+                    }
+                    ctrl_action::SET_VDIV => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_scale_idx[idx] = (c as usize).min(VSCALE_TABLE_MV.len() - 1);
+                    }
+                    ctrl_action::SET_COUPLING => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_coupling_dc[idx] = (c & 1) != 0;
+                    }
+                    ctrl_action::SET_PROBE => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_probe[idx] = c as u8;
+                    }
+                    ctrl_action::SET_OFFSET => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_offset_div[idx] = (c as i16 as f32 / 25.0).clamp(-4.0, 4.0);
+                    }
+                    ctrl_action::SET_INVERT => {
+                        let Some(idx) = ch_idx else {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        };
+                        st.ch_invert[idx] = (c & 1) != 0;
+                    }
+                    ctrl_action::SET_TRIGGER_MODE => {
+                        if b > 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.trigger_mode = b as u8;
+                    }
+                    ctrl_action::SET_TRIGGER_EDGE => {
+                        if b != 1 && b != 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.trigger_edge = b as u8;
+                    }
+                    ctrl_action::SET_TRIGGER_SRC_LEVEL => {
+                        if b != 1 && b != 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.trigger_source = b as u8;
+                        if d == 0 {
+                            st.trigger_level = c as i16;
+                        }
+                    }
+                    ctrl_action::SET_MAX_SPEED => {
+                        st.max_speed = (b & 1) as u8;
+                    }
+                    ctrl_action::SET_TIMEBASE_MODE => {
+                        if b > 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.timebase_mode = b as u8;
+                    }
+                    ctrl_action::SET_GEN_WAVE => {
+                        if b > 4 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.gen_wave = b as u8;
+                        st.signals[0].kind = match b {
+                            1 => SignalKind::Sine,
+                            2 | 4 => SignalKind::Square,
+                            3 => SignalKind::Triangle,
+                            _ => st.signals[0].kind,
+                        };
+                    }
+                    ctrl_action::SET_GEN_FREQ => {
+                        let hz = ((c as u32) << 16) | (b as u32);
+                        st.gen_freq_hz = hz;
+                        st.signals[0].freq_hz = hz.max(1) as f64;
+                    }
+                    ctrl_action::SET_GEN_DUTY => {
+                        let duty = (b as i16).clamp(100, 9900);
+                        st.gen_duty_x100 = duty;
+                        st.signals[0].duty_pct = duty as f64 / 100.0;
+                    }
+                    ctrl_action::SET_GEN_AMP => {
+                        let mv = b.clamp(100, 3000);
+                        st.gen_amp_v = mv as f32 / 1000.0;
+                        st.signals[0].vpp = st.gen_amp_v as f64;
+                    }
+                    ctrl_action::SET_LANG => {
+                        if b > 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.lang = b as u8;
+                    }
+                    ctrl_action::SET_PERSISTENCE => {
+                        if b > 2 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.persistence = b as u8;
+                    }
+                    ctrl_action::SET_MATH_MODE => {
+                        if b > 5 {
+                            return make_response(command, sequence, b"Control failed.", true);
+                        }
+                        st.math_mode = b as u8;
+                    }
+                    ctrl_action::SET_BACKLIGHT => {
+                        st.backlight_pct = b.clamp(10, 100) as u8;
+                    }
+                    _ => {
+                        return make_response(command, sequence, b"Control failed.", true);
+                    }
+                }
+                let payload = st.encode_scope_state();
+                make_response(command, sequence, &payload, false)
             }
             _ => make_response(command, sequence, b"The command is not supported.", true),
         }

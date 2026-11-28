@@ -22,7 +22,8 @@ pub use firmware::{
     V54_BASE_SIZE,
 };
 pub use protocol::{
-    Client, DeviceInfo, ProtocolError, ScreenTile, WaveData, SCREEN_HEIGHT, SCREEN_WIDTH,
+    ctrl_action, parse_scope_state, Client, DeviceInfo, ProtocolError, ScopeState, ScreenTile,
+    WaveData, CMD_CONTROL, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
 pub use quick_actions::{execute_action, execute_motion, QuickActionDef, QuickActionId};
 pub use screen::{

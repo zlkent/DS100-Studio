@@ -30,6 +30,31 @@ pub const CMD_DRAW_PROFILE: u8 = 6;
 pub const CMD_LINK_PROBE: u8 = 7;
 pub const CMD_INPUT_STATE: u8 = 8;
 pub const CMD_DRAW_STREAM: u8 = 9;
+pub const CMD_CONTROL: u8 = 10;
+
+pub mod ctrl_action {
+    pub const GET_STATE: u16 = 0;
+    pub const SET_TIMEBASE_UI: u16 = 1;
+    pub const SET_CHANNEL_ENABLE: u16 = 2;
+    pub const SET_VDIV: u16 = 3;
+    pub const SET_COUPLING: u16 = 4;
+    pub const SET_PROBE: u16 = 5;
+    pub const SET_OFFSET: u16 = 6;
+    pub const SET_INVERT: u16 = 7;
+    pub const SET_TRIGGER_MODE: u16 = 8;
+    pub const SET_TRIGGER_EDGE: u16 = 9;
+    pub const SET_TRIGGER_SRC_LEVEL: u16 = 10;
+    pub const SET_MAX_SPEED: u16 = 11;
+    pub const SET_TIMEBASE_MODE: u16 = 12;
+    pub const SET_GEN_WAVE: u16 = 13;
+    pub const SET_GEN_FREQ: u16 = 14;
+    pub const SET_GEN_DUTY: u16 = 15;
+    pub const SET_GEN_AMP: u16 = 16;
+    pub const SET_LANG: u16 = 17;
+    pub const SET_PERSISTENCE: u16 = 18;
+    pub const SET_MATH_MODE: u16 = 19;
+    pub const SET_BACKLIGHT: u16 = 20;
+}
 
 pub const FLAG_RESPONSE: u16 = 1;
 pub const FLAG_ERROR: u16 = 2;
@@ -70,7 +95,7 @@ impl ProtocolError {
 }
 
 pub fn is_supported_command(cmd: u8) -> bool {
-    (1..=9).contains(&cmd)
+    (1..=10).contains(&cmd)
 }
 
 pub fn make_cdb(command: u8, sequence: u32, args: [u16; 4]) -> Result<[u8; CDB_SIZE], ProtocolError> {
@@ -375,6 +400,91 @@ pub fn parse_wave(payload: &[u8]) -> Result<WaveData, ProtocolError> {
         sample_count: count,
         time_s,
         channels,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScopeState {
+    pub version: u8,
+    pub ch1_enabled: bool,
+    pub ch2_enabled: bool,
+    pub math_enabled: bool,
+    pub active_channels: u8,
+    pub trigger_mode: u8,
+    pub trigger_source: u8,
+    pub trigger_edge: u8,
+    pub timebase_mode: u8,
+    pub max_speed: u8,
+    pub lang: u8,
+    pub timebase_ui: i16,
+    pub timebase_raw: u8,
+    pub ch1_coupling_dc: bool,
+    pub ch2_coupling_dc: bool,
+    pub ch1_probe: u8,
+    pub ch2_probe: u8,
+    pub ch1_invert: bool,
+    pub ch2_invert: bool,
+    pub ch1_vdiv: u8,
+    pub ch2_vdiv: u8,
+    pub persistence: u8,
+    pub ch1_offset: i16,
+    pub ch2_offset: i16,
+    pub trigger_level: i16,
+    pub math_mode: u8,
+    pub gen_wave: u8,
+    pub gen_freq_hz: u32,
+    pub gen_amp_v: f32,
+    pub gen_duty_pct: f32,
+    pub sample_rate_hz: u32,
+    pub backlight_pct: f32,
+    pub low_power_dim: u8,
+    pub low_power_off: u8,
+}
+
+pub fn parse_scope_state(payload: &[u8]) -> Result<ScopeState, ProtocolError> {
+    if payload.len() < 48 {
+        return Err(ProtocolError::Protocol(
+            "The scope state payload is incomplete.".into(),
+        ));
+    }
+    let active_channels = payload[1];
+    let duty_x100 = i16::from_le_bytes([payload[36], payload[37]]);
+    let backlight_frac = f32::from_le_bytes([payload[42], payload[43], payload[44], payload[45]]);
+    Ok(ScopeState {
+        version: payload[0],
+        ch1_enabled: (active_channels & 1) != 0,
+        ch2_enabled: (active_channels & 2) != 0,
+        math_enabled: (active_channels & 4) != 0,
+        active_channels,
+        trigger_mode: payload[2],
+        trigger_source: payload[3],
+        trigger_edge: payload[4],
+        timebase_mode: payload[5],
+        max_speed: payload[6],
+        lang: payload[7],
+        timebase_ui: i16::from_le_bytes([payload[8], payload[9]]),
+        timebase_raw: payload[10],
+        ch1_coupling_dc: payload[11] != 0,
+        ch2_coupling_dc: payload[12] != 0,
+        ch1_probe: payload[13],
+        ch2_probe: payload[14],
+        ch1_invert: payload[15] != 0,
+        ch2_invert: payload[16] != 0,
+        ch1_vdiv: payload[17],
+        ch2_vdiv: payload[18],
+        persistence: payload[19],
+        ch1_offset: i16::from_le_bytes([payload[20], payload[21]]),
+        ch2_offset: i16::from_le_bytes([payload[22], payload[23]]),
+        trigger_level: i16::from_le_bytes([payload[24], payload[25]]),
+        math_mode: payload[26],
+        gen_wave: payload[27],
+        gen_freq_hz: u32::from_le_bytes([payload[28], payload[29], payload[30], payload[31]]),
+        gen_amp_v: f32::from_le_bytes([payload[32], payload[33], payload[34], payload[35]]),
+        gen_duty_pct: duty_x100 as f32 / 100.0,
+        sample_rate_hz: u32::from_le_bytes([payload[38], payload[39], payload[40], payload[41]]),
+        backlight_pct: (backlight_frac * 100.0).clamp(0.0, 100.0),
+        low_power_dim: payload[46],
+        low_power_off: payload[47],
     })
 }
 
@@ -1397,6 +1507,21 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
+    pub fn scope_control(
+        &mut self,
+        action: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    ) -> Result<ScopeState, ProtocolError> {
+        let payload = self.request(CMD_CONTROL, [action, a, b, c])?;
+        parse_scope_state(&payload)
+    }
+
+    pub fn scope_state(&mut self) -> Result<ScopeState, ProtocolError> {
+        self.scope_control(ctrl_action::GET_STATE, 0, 0, 0)
+    }
+
     pub fn close(&mut self) {
         if self.draw_session.is_some() {
             let _ = self.request(CMD_DRAW_STREAM, [0, 0, 0, 0]);
@@ -1465,5 +1590,63 @@ mod tests {
         assert_eq!(t3.pixels.len(), 20);
         assert!(t3.pixels[..18].iter().all(|&p| p == 0x1111));
         assert!(t3.pixels[18..].iter().all(|&p| p == 0x2222));
+    }
+
+    #[test]
+    fn parse_scope_state_roundtrip() {
+        let mut raw = [0u8; 64];
+        raw[0] = 1;
+        raw[1] = 0b011; // CH1 + CH2
+        raw[2] = 1; // Normal
+        raw[3] = 2; // CH2 trigger source
+        raw[4] = 2; // Falling edge
+        raw[5] = 0; // YT
+        raw[6] = 1; // Max speed on
+        raw[7] = 0; // Simplified Chinese
+        raw[8..10].copy_from_slice(&12i16.to_le_bytes());
+        raw[10] = 14;
+        raw[11] = 1;
+        raw[12] = 0;
+        raw[13] = 3; // 10X
+        raw[14] = 0; // 1X
+        raw[15] = 0;
+        raw[16] = 1; // CH2 invert
+        raw[17] = 4;
+        raw[18] = 6;
+        raw[19] = 2;
+        raw[20..22].copy_from_slice(&(-25i16).to_le_bytes());
+        raw[22..24].copy_from_slice(&40i16.to_le_bytes());
+        raw[24..26].copy_from_slice(&(-10i16).to_le_bytes());
+        raw[26] = 5; // FFT
+        raw[27] = 2; // Square
+        raw[28..32].copy_from_slice(&50_000u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&2.5f32.to_le_bytes());
+        raw[36..38].copy_from_slice(&3500i16.to_le_bytes()); // 35.0%
+        raw[38..42].copy_from_slice(&200_000_000u32.to_le_bytes());
+        raw[42..46].copy_from_slice(&0.80f32.to_le_bytes());
+        raw[46] = 1;
+        raw[47] = 2;
+
+        let st = parse_scope_state(&raw).unwrap();
+        assert_eq!(st.version, 1);
+        assert!(st.ch1_enabled && st.ch2_enabled && !st.math_enabled);
+        assert_eq!(st.trigger_mode, 1);
+        assert_eq!(st.trigger_source, 2);
+        assert_eq!(st.trigger_edge, 2);
+        assert_eq!(st.max_speed, 1);
+        assert_eq!(st.timebase_ui, 12);
+        assert!(st.ch1_coupling_dc && !st.ch2_coupling_dc);
+        assert_eq!(st.ch1_probe, 3);
+        assert!(st.ch2_invert);
+        assert_eq!(st.ch1_offset, -25);
+        assert_eq!(st.ch2_offset, 40);
+        assert_eq!(st.trigger_level, -10);
+        assert_eq!(st.math_mode, 5);
+        assert_eq!(st.gen_wave, 2);
+        assert_eq!(st.gen_freq_hz, 50_000);
+        assert!((st.gen_amp_v - 2.5).abs() < 1e-5);
+        assert!((st.gen_duty_pct - 35.0).abs() < 1e-3);
+        assert_eq!(st.sample_rate_hz, 200_000_000);
+        assert!((st.backlight_pct - 80.0).abs() < 0.1);
     }
 }

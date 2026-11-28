@@ -11,9 +11,9 @@ use ds100_core::transport::{
     SimulatorShared, SimulatorStateSnapshot, SimulatorTransport, Transport,
 };
 use ds100_core::{
-    analyze_waveform, execute_action, execute_motion, find_atk_drives, Client, DeviceInfo,
-    DiagnosticsSnapshot, QuickActionId, ScsiTransport, SignalConfig, WaveformAnalysis,
-    SCREEN_HEIGHT, SCREEN_WIDTH,
+    analyze_waveform, ctrl_action, execute_action, execute_motion, find_atk_drives, Client,
+    DeviceInfo, DiagnosticsSnapshot, QuickActionId, ScopeState, ScsiTransport, SignalConfig,
+    WaveformAnalysis, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -50,6 +50,7 @@ pub struct BridgeSnapshot {
     pub last_error: Option<String>,
     pub diagnostics: Option<DiagnosticsSnapshot>,
     pub sim_state: Option<SimulatorStateSnapshot>,
+    pub scope_state: Option<ScopeState>,
     pub logs: Vec<ActivityEntry>,
 }
 
@@ -68,6 +69,7 @@ impl Default for BridgeSnapshot {
             last_error: None,
             diagnostics: None,
             sim_state: None,
+            scope_state: None,
             logs: Vec::new(),
         }
     }
@@ -167,6 +169,14 @@ enum WorkerCmd {
         stop_flag: Arc<AtomicBool>,
         source: String,
         reply: oneshot::Sender<Result<(), String>>,
+    },
+    ScopeControl {
+        action: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        source: String,
+        reply: oneshot::Sender<Result<ScopeState, String>>,
     },
     Shutdown,
 }
@@ -448,6 +458,267 @@ impl BridgeController {
         });
     }
 
+    pub async fn scope_control(
+        &self,
+        action: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        source: &str,
+    ) -> Result<ScopeState, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(WorkerCmd::ScopeControl {
+                action,
+                a,
+                b,
+                c,
+                source: source.to_string(),
+                reply,
+            })
+            .map_err(|_| "Device worker exited.".to_string())?;
+        rx.await.map_err(|_| "Worker dropped reply.".to_string())?
+    }
+
+    pub async fn get_scope_state(&self, source: &str) -> Result<ScopeState, String> {
+        self.scope_control(ctrl_action::GET_STATE, 0, 0, 0, source)
+            .await
+    }
+
+    pub async fn set_scope_param(
+        &self,
+        param: &str,
+        ch: Option<u8>,
+        value: &str,
+        source: &str,
+    ) -> Result<ScopeState, String> {
+        let key = param.trim().to_ascii_lowercase().replace('-', "_");
+        let ch_id = ch.unwrap_or(1);
+        if !(ch_id == 1 || ch_id == 2) {
+            return Err("Channel must be 1 (CH A) or 2 (CH B).".into());
+        }
+        let val_l = value.trim().to_ascii_lowercase();
+        let parse_bool = || -> Result<u16, String> {
+            match val_l.as_str() {
+                "1" | "true" | "on" | "yes" | "dc" | "enable" => Ok(1),
+                "0" | "false" | "off" | "no" | "ac" | "disable" => Ok(0),
+                _ => Err(format!("Invalid boolean/toggle value: {value}")),
+            }
+        };
+        let parse_i16 = || -> Result<i16, String> {
+            value
+                .trim()
+                .parse::<i16>()
+                .or_else(|_| value.trim().parse::<f64>().map(|v| v.round() as i16))
+                .map_err(|_| format!("Invalid integer value: {value}"))
+        };
+        let parse_u16 = || -> Result<u16, String> {
+            value
+                .trim()
+                .parse::<u16>()
+                .or_else(|_| value.trim().parse::<f64>().map(|v| v.round().clamp(0.0, 65535.0) as u16))
+                .map_err(|_| format!("Invalid unsigned value: {value}"))
+        };
+
+        let (action, a, b, c): (u16, u16, u16, u16) = match key.as_str() {
+            "timebase_ui" | "timebase" | "tb" => (ctrl_action::SET_TIMEBASE_UI, parse_i16()? as u16, 0, 0),
+            "ch_enable" | "channel_enable" | "enable" => {
+                (ctrl_action::SET_CHANNEL_ENABLE, ch_id as u16, parse_bool()?, 0)
+            }
+            "vdiv" | "scale" | "gain" => (ctrl_action::SET_VDIV, ch_id as u16, parse_i16()? as u16, 0),
+            "coupling" => {
+                let dc = match val_l.as_str() {
+                    "dc" | "1" | "true" => 1u16,
+                    "ac" | "0" | "false" => 0u16,
+                    _ => return Err(format!("Expected ac/dc for coupling, got {value}")),
+                };
+                (ctrl_action::SET_COUPLING, ch_id as u16, dc, 0)
+            }
+            "probe" => {
+                let idx: i8 = match val_l.as_str() {
+                    "1x" | "1" | "0" => 0,
+                    "10x" | "10" | "3" => 3,
+                    "100x" | "100" | "6" => 6,
+                    _ => value
+                        .trim()
+                        .parse::<i8>()
+                        .map_err(|_| format!("Expected 1x/10x/100x for probe, got {value}"))?,
+                };
+                (ctrl_action::SET_PROBE, ch_id as u16, idx as i16 as u16, 0)
+            }
+            "offset" | "v_offset" => (ctrl_action::SET_OFFSET, ch_id as u16, parse_i16()? as u16, 0),
+            "invert" => (ctrl_action::SET_INVERT, ch_id as u16, parse_bool()?, 0),
+            "trigger_mode" | "trig_mode" => {
+                let mode = match val_l.as_str() {
+                    "auto" | "0" => 0u16,
+                    "norm" | "normal" | "1" => 1u16,
+                    "sing" | "single" | "2" => 2u16,
+                    _ => return Err(format!("Expected auto/normal/single, got {value}")),
+                };
+                (ctrl_action::SET_TRIGGER_MODE, mode, 0, 0)
+            }
+            "trigger_edge" | "trig_edge" | "edge" => {
+                let edge = match val_l.as_str() {
+                    "rise" | "rising" | "up" | "+" | "1" => 1u16,
+                    "fall" | "falling" | "down" | "-" | "2" => 2u16,
+                    _ => return Err(format!("Expected rising/falling, got {value}")),
+                };
+                (ctrl_action::SET_TRIGGER_EDGE, edge, 0, 0)
+            }
+            "trigger_source" | "trig_source" | "trigger_ch" => {
+                let src = match val_l.as_str() {
+                    "a" | "cha" | "ch1" | "1" => 1u16,
+                    "b" | "chb" | "ch2" | "2" => 2u16,
+                    _ => return Err(format!("Expected 1/2/cha/chb, got {value}")),
+                };
+                (ctrl_action::SET_TRIGGER_SRC_LEVEL, src, 0, 1)
+            }
+            "trigger_level" | "trig_level" => {
+                let src = match ch {
+                    Some(x) => x as u16,
+                    None => self
+                        .snapshot()
+                        .scope_state
+                        .map(|s| s.trigger_source.clamp(1, 2) as u16)
+                        .unwrap_or(1),
+                };
+                (
+                    ctrl_action::SET_TRIGGER_SRC_LEVEL,
+                    src,
+                    parse_i16()? as u16,
+                    0,
+                )
+            }
+            "max_speed" => (ctrl_action::SET_MAX_SPEED, parse_bool()?, 0, 0),
+            "timebase_mode" | "tb_mode" => {
+                let m = match val_l.as_str() {
+                    "yt" | "y-t" | "normal" | "0" => 0u16,
+                    "zoom" | "1" => 1u16,
+                    "roll" | "xy" | "2" => 2u16,
+                    _ => parse_u16()?,
+                };
+                (ctrl_action::SET_TIMEBASE_MODE, m, 0, 0)
+            }
+            "gen_wave" | "wave" => {
+                let w = parse_gen_wave_str(&val_l)?;
+                (ctrl_action::SET_GEN_WAVE, w as u16, 0, 0)
+            }
+            "gen_freq" | "freq" => {
+                let hz = value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid frequency Hz: {value}"))?
+                    .round()
+                    .clamp(1.0, 20_000_000.0) as u32;
+                (
+                    ctrl_action::SET_GEN_FREQ,
+                    (hz & 0xFFFF) as u16,
+                    (hz >> 16) as u16,
+                    0,
+                )
+            }
+            "gen_duty" | "duty" => {
+                let pct = value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid duty percent: {value}"))?
+                    .clamp(1.0, 99.0);
+                (ctrl_action::SET_GEN_DUTY, (pct * 100.0).round() as u16, 0, 0)
+            }
+            "gen_amp" | "amp" => {
+                let v = value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid amplitude (V): {value}"))?
+                    .clamp(0.1, 3.0);
+                (ctrl_action::SET_GEN_AMP, (v * 1000.0).round() as u16, 0, 0)
+            }
+            "lang" | "language" => {
+                let l = match val_l.as_str() {
+                    "zh" | "zh-cn" | "cn" | "sc" | "0" => 0u16,
+                    "zh-tw" | "tw" | "tc" | "1" => 1u16,
+                    "en" | "english" | "2" => 2u16,
+                    _ => return Err(format!("Expected zh/zh-tw/en, got {value}")),
+                };
+                (ctrl_action::SET_LANG, l, 0, 0)
+            }
+            "persistence" | "persist" => {
+                let p = match val_l.as_str() {
+                    "off" | "0" => 0u16,
+                    "short" | "1" => 1u16,
+                    "long" | "2" => 2u16,
+                    _ => parse_u16()?,
+                };
+                (ctrl_action::SET_PERSISTENCE, p, 0, 0)
+            }
+            "math_mode" | "math" => {
+                let m = match val_l.as_str() {
+                    "off" | "none" | "0" => 0u16,
+                    "a+b" | "add" | "1" => 1u16,
+                    "a-b" | "sub" | "2" => 2u16,
+                    "a*b" | "mul" | "3" => 3u16,
+                    "a/b" | "div" | "4" => 4u16,
+                    "fft" | "5" => 5u16,
+                    _ => parse_u16()?,
+                };
+                (ctrl_action::SET_MATH_MODE, m, 0, 0)
+            }
+            "backlight" | "brightness" => {
+                let pct = parse_u16()?.clamp(10, 100);
+                (ctrl_action::SET_BACKLIGHT, pct, 0, 0)
+            }
+            _ => return Err(format!("Unsupported control parameter: {param}")),
+        };
+        self.scope_control(action, a, b, c, source).await
+    }
+
+    pub async fn set_siggen(
+        &self,
+        wave: Option<u8>,
+        freq_hz: Option<u32>,
+        amp_v: Option<f32>,
+        duty_pct: Option<f32>,
+        source: &str,
+    ) -> Result<ScopeState, String> {
+        let mut latest = None;
+        if let Some(w) = wave {
+            latest = Some(
+                self.scope_control(ctrl_action::SET_GEN_WAVE, w.min(4) as u16, 0, 0, source)
+                    .await?,
+            );
+        }
+        if let Some(hz) = freq_hz {
+            latest = Some(
+                self.scope_control(
+                    ctrl_action::SET_GEN_FREQ,
+                    (hz & 0xFFFF) as u16,
+                    (hz >> 16) as u16,
+                    0,
+                    source,
+                )
+                .await?,
+            );
+        }
+        if let Some(duty) = duty_pct {
+            let x100 = (duty.clamp(1.0, 99.0) * 100.0).round() as u16;
+            latest = Some(
+                self.scope_control(ctrl_action::SET_GEN_DUTY, x100, 0, 0, source)
+                    .await?,
+            );
+        }
+        if let Some(amp) = amp_v {
+            let mv = (amp.clamp(0.1, 3.0) * 1000.0).round() as u16;
+            latest = Some(
+                self.scope_control(ctrl_action::SET_GEN_AMP, mv, 0, 0, source)
+                    .await?,
+            );
+        }
+        match latest {
+            Some(st) => Ok(st),
+            None => self.get_scope_state(source).await,
+        }
+    }
+
     pub fn shutdown(&self) {
         let _ = self.tx.send(WorkerCmd::Shutdown);
     }
@@ -493,6 +764,9 @@ impl BridgeController {
             } else {
                 None
             };
+            if client.is_none() {
+                g.scope_state = None;
+            }
         };
 
         let publish_frame = |ctrl: &BridgeController,
@@ -551,6 +825,16 @@ impl BridgeController {
                                         current_mode = actual_mode.clone();
                                         current_drive = actual_drive.clone();
                                         current_info = Some(info.clone());
+                                        let init_scope_state = if info
+                                            .capabilities
+                                            .iter()
+                                            .any(|x| x == "control")
+                                        {
+                                            new_client.scope_state().ok()
+                                        } else {
+                                            None
+                                        };
+                                        self.state.write().unwrap().scope_state = init_scope_state;
                                         // Return connect outcome immediately; the streaming loop grabs the initial baseline frame right after.
                                         client = Some(new_client);
                                         self.push_log(
@@ -984,6 +1268,50 @@ impl BridgeController {
                         );
                         let _ = reply.send(res);
                     }
+                    WorkerCmd::ScopeControl {
+                        action,
+                        a,
+                        b,
+                        c,
+                        source,
+                        reply,
+                    } => {
+                        let res = if let Some(c_dev) = client.as_mut() {
+                            let supported = current_info
+                                .as_ref()
+                                .is_some_and(|i| i.capabilities.iter().any(|x| x == "control"));
+                            if !supported {
+                                Err("Connected firmware does not declare `control` capability."
+                                    .into())
+                            } else {
+                                c_dev.scope_control(action, a, b, c).map_err(|e| e.to_string())
+                            }
+                        } else {
+                            Err("No DS100 device or simulator is connected.".into())
+                        };
+                        if let Ok(st) = &res {
+                            self.state.write().unwrap().scope_state = Some(st.clone());
+                        }
+                        if action != ctrl_action::GET_STATE {
+                            self.push_log(
+                                &source,
+                                format!("直接控制指令 action={action} ({a},{b},{c})"),
+                                res.is_ok(),
+                            );
+                        }
+                        sync_state(
+                            self,
+                            &client,
+                            &current_mode,
+                            &current_drive,
+                            &current_info,
+                            streaming,
+                            frame_id,
+                            current_fps,
+                            res.as_ref().err().cloned(),
+                        );
+                        let _ = reply.send(res);
+                    }
                 },
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if streaming {
@@ -1079,6 +1407,19 @@ impl BridgeController {
                 Ok((Client::new(t), "simulator".to_string(), None))
             }
         }
+    }
+}
+
+pub fn parse_gen_wave_str(raw: &str) -> Result<u8, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "0" => Ok(0),
+        "sine" | "sin" | "1" => Ok(1),
+        "square" | "sq" | "pwm" | "2" => Ok(2),
+        "triangle" | "tri" | "3" => Ok(3),
+        "sawtooth" | "saw" | "4" => Ok(4),
+        other => Err(format!(
+            "Unsupported generator waveform: {other} (expected off/sine/square/triangle/sawtooth)"
+        )),
     }
 }
 

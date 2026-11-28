@@ -60,28 +60,45 @@ ds100-cli inspect
 Then **use `read_file` on the returned `screenshot.path`** to visually examine the 480×320 oscilloscope display (timebase, vertical scale, trigger level, waveform shape, ringing, clipping, noise, or menu state).
 
 > **Firmware Capability (`rle7-v54` vs upstream `rle7`)**:
-> - **V5.4 (`rle7-v54`)** supports BOTH 480×320 `DRW1` screen streaming + `INPUT_STATE` controls AND **native hardware waveform data streaming (`CMD_WAVE_READ`, capability `"waveform"`)**, so `ds100-cli waveform` and `ds100-cli inspect` return real calibrated DMA samples directly without relying solely on screenshots or CSV export. It also switches the on-device USB menu language automatically (`简体中文` / `繁體中文` / `English`).
-> - **Upstream V4.8 (`rle7`)** supports `DRW1` screen streaming + `INPUT_STATE` controls, while `WAVE_READ` (`waveform`) may report `supported: false`. In that case:
->   1. Rely on `inspect` (`screenshot.path` via `read_file` + `trace_summary` pixel metrics); AND/OR
->   2. When the user saves a `.csv` to the `ATK-DSO` flash drive, run `ds100-cli csv-analyze <path>` for exact physical voltage/time/FFT measurements.
+> - **V5.4 (`rle7-v54`)** supports `DRW1` screen streaming, `INPUT_STATE`, **native hardware waveform data streaming (`CMD_WAVE_READ`, capability `"waveform"`)**, AND **direct structured oscilloscope/menu/signal-generator control (`CMD_CONTROL`, capability `"control"`)**.
+> - **IMPORTANT — Prefer Direct APIs Over Screenshot-Into-Menu Scraping**: Always read and configure oscilloscope settings (`timebase_ui`, `vdiv`, `coupling`, `probe`, `offset`, `invert`, `trigger_*`, `max_speed`, `timebase_mode`, `lang`, `math_mode`, `persistence`, `backlight`) and built-in Signal Generator (`siggen`) via `ds100-cli state`, `ds100-cli set ...`, `ds100-cli siggen ...` (or HTTP `GET /state`, `POST /control`, `POST /siggen`), and capture quantitative waveform measurements via `ds100-cli waveform`. Never navigate on-screen menus via screenshots + keystrokes when `"control"` is available!
+> - **Upstream V4.8 (`rle7`)** supports `DRW1` screen streaming + `INPUT_STATE` controls (`action` / `input`), while `waveform`/`control` may report unsupported (`inspect` + CSV analysis can be used as fallback).
 
-### 4. Adjust Oscilloscope Parameters & Re-Inspect
-If the signal is off-screen, too dense, too sparse, or untriggered, adjust via `action`:
+### 4. Read State, Configure Parameters & Built-in Signal Generator (Direct `CMD_CONTROL`)
+Query complete oscilloscope + menu + signal generator state without taking any screenshot:
 ```powershell
-ds100-cli action auto                 # Auto-set timebase, scale & trigger (may take a few seconds)
-ds100-cli action time_down --repeat 2 # Zoom in horizontally (smaller time/div)
-ds100-cli action time_up --repeat 2   # Zoom out horizontally (larger time/div)
-ds100-cli action range_down           # Zoom in vertically (smaller V/div)
-ds100-cli action range_up             # Zoom out vertically (larger V/div)
-ds100-cli action channel              # Toggle active channel CH A / CH B (double-tap E)
-ds100-cli action run_pause            # Toggle RUN / STOP (short-press P)
-ds100-cli action center_exit          # Exit menu or quick-center (short-press E)
-ds100-cli action left --repeat 2      # Shift waveform left
-ds100-cli action right --repeat 2     # Shift waveform right
-ds100-cli action up --repeat 2        # Shift waveform up
-ds100-cli action down --repeat 2      # Shift waveform down
+ds100-cli state
 ```
-Always call `ds100-cli inspect` (and inspect the new screenshot with `read_file`) after adjusting parameters to verify the result!
+Configure scope/channel/trigger/menu parameters directly (no menu navigation):
+```powershell
+ds100-cli set timebase_ui 12                 # Set timebase UI index directly
+ds100-cli set ch_enable on --ch 1            # Enable/disable CH A (--ch 1) or CH B (--ch 2)
+ds100-cli set vdiv 4 --ch 1                  # Set CH A vertical V/div index (0..12)
+ds100-cli set coupling dc --ch 1             # Set coupling: ac | dc
+ds100-cli set probe 10x --ch 1               # Set probe ratio: 1x | 10x | 100x
+ds100-cli set offset 0 --ch 1                # Set vertical offset ticks
+ds100-cli set invert off --ch 1              # Invert trace: on | off
+ds100-cli set trigger_mode auto              # auto | normal | single
+ds100-cli set trigger_source cha             # cha | chb
+ds100-cli set trigger_edge rising            # rising | falling
+ds100-cli set trigger_level 0                # Set trigger level ticks
+ds100-cli set max_speed on                   # Enable/disable 200 MSa/s interleave
+ds100-cli set timebase_mode yt               # yt | zoom | roll
+ds100-cli set lang zh                        # UI language: zh | zh-tw | en
+ds100-cli set math_mode off                  # off | a+b | a-b | a*b | a/b | fft
+ds100-cli set persistence off                # off | short | long
+ds100-cli set backlight 80                   # Screen backlight 10..100 %
+```
+Control the built-in Signal Generator (`OUT` port) directly for closed-loop CH A self-testing:
+```powershell
+ds100-cli siggen --wave square --freq 10000 --amp 2.5 --duty 40
+ds100-cli waveform --count 2000 --mask 1
+```
+Quick physical-key actions (`action auto`, `action run_pause`, etc.) remain available for one-shot AUTO or legacy firmware:
+```powershell
+ds100-cli action auto                        # Auto-set timebase, scale & trigger
+ds100-cli action run_pause                   # Toggle RUN / STOP
+```
 
 ### 5. Quantitative Analysis of Saved CSV Waveforms
 List files on the mounted `ATK-DSO` drive and analyze any `.csv`:
@@ -103,7 +120,10 @@ The JSON output provides `v_pp`, `v_max`, `v_min`, `v_avg`, `v_rms`, `v_ac_rms`,
 | `ds100-cli connect [--mode auto\|usb\|simulator] [--drive E:]` | Connect to USB DS100 or simulator |
 | `ds100-cli disconnect` | Disconnect device |
 | `ds100-cli info` | Device capabilities, screen mode, diagnostics |
-| `ds100-cli action <NAME> [--repeat N]` | Execute named quick action (16 actions) |
+| `ds100-cli state` | Read full direct oscilloscope, menu & signal generator state (`CMD_CONTROL`) |
+| `ds100-cli set <PARAM> <VALUE> [--ch 1\|2]` | Direct parameter/menu configuration without screenshots |
+| `ds100-cli siggen [--wave ...] [--freq ...] [--amp ...] [--duty ...]` | Configure built-in DS100 signal generator directly |
+| `ds100-cli action <NAME> [--repeat N]` | Execute named quick action (`auto`, `run_pause`, etc.) |
 | `ds100-cli input [--keys P,A,M,E] [--wheel1 N] [--wheel2 N] [--hold-ms 80]` | Raw key/wheel sequence |
 | `ds100-cli screenshot [--out PATH] [--scale 1\|2]` | Capture screen PNG + trace summary |
 | `ds100-cli waveform [--count 1024] [--mask 3]` | Read live waveform + DSP metrics |
@@ -119,6 +139,9 @@ The JSON output provides `v_pp`, `v_max`, `v_min`, `v_avg`, `v_rms`, `v_ac_rms`,
 - `POST /connect` (`{"mode":"auto|usb|simulator","drive":null}`)
 - `POST /disconnect`
 - `GET /info`
+- `GET /state`
+- `POST /control` (`{"param":"coupling","ch":1,"value":"dc"}` or `{"action":13,"a":2,"b":0,"c":0}`)
+- `POST /siggen` (`{"wave":"square","freq_hz":10000,"amp_v":2.5,"duty_pct":50}`)
 - `POST /action` (`{"action":"auto","repeat":1}`)
 - `POST /input` (`{"keys":["M"],"wheel1":1,"wheel2":0,"hold_ms":80}`)
 - `GET /screenshot?scale=2&path=...` | `GET /screenshot.png`

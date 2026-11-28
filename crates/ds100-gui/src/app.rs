@@ -52,6 +52,11 @@ pub struct Ds100StudioApp {
     pub active_motion: Option<Arc<AtomicBool>>,
     pub sim_ch_a: SignalConfig,
     pub sim_ch_b: SignalConfig,
+    pub siggen_wave: u8,
+    pub siggen_freq_hz: u32,
+    pub siggen_amp_v: f32,
+    pub siggen_duty_pct: f32,
+    pub siggen_synced: bool,
 
     // Shared toast / async status
     pub toast: Arc<Mutex<Option<ToastMessage>>>,
@@ -103,6 +108,11 @@ impl Ds100StudioApp {
             active_motion: None,
             sim_ch_a: SignalConfig::default_ch_a(),
             sim_ch_b: SignalConfig::default_ch_b(),
+            siggen_wave: 1,
+            siggen_freq_hz: 1_000,
+            siggen_amp_v: 2.5,
+            siggen_duty_pct: 50.0,
+            siggen_synced: false,
             toast: Arc::new(Mutex::new(None)),
             live_wave_fetching: Arc::new(AtomicBool::new(false)),
             pending_live_wave: Arc::new(Mutex::new(None)),
@@ -252,6 +262,63 @@ impl Ds100StudioApp {
         });
     }
 
+    pub fn send_scope_control(&self, ctx: &egui::Context, action: u16, a: u16, b: u16, c: u16) {
+        let ctrl = Arc::clone(&self.ctrl);
+        let toast = Arc::clone(&self.toast);
+        let ctx = ctx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = ctrl.scope_control(action, a, b, c, "gui").await {
+                *toast.lock().unwrap() = Some(ToastMessage {
+                    text: e,
+                    is_error: true,
+                });
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn send_siggen_apply(&self, ctx: &egui::Context) {
+        let ctrl = Arc::clone(&self.ctrl);
+        let toast = Arc::clone(&self.toast);
+        let ctx = ctx.clone();
+        let wave = Some(self.siggen_wave);
+        let freq = Some(self.siggen_freq_hz.max(1));
+        let amp = Some(self.siggen_amp_v.clamp(0.1, 3.0));
+        let duty = Some(self.siggen_duty_pct.clamp(1.0, 99.0));
+        self.rt.spawn(async move {
+            match ctrl.set_siggen(wave, freq, amp, duty, "gui-siggen").await {
+                Ok(_) => {
+                    *toast.lock().unwrap() = Some(ToastMessage {
+                        text: "已直接更新内置信号发生器参数".into(),
+                        is_error: false,
+                    });
+                }
+                Err(e) => {
+                    *toast.lock().unwrap() = Some(ToastMessage {
+                        text: e,
+                        is_error: true,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn refresh_scope_state_async(&self, ctx: &egui::Context) {
+        let ctrl = Arc::clone(&self.ctrl);
+        let toast = Arc::clone(&self.toast);
+        let ctx = ctx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = ctrl.get_scope_state("gui-sync").await {
+                *toast.lock().unwrap() = Some(ToastMessage {
+                    text: e,
+                    is_error: true,
+                });
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub fn connect_selected(&self, ctx: &egui::Context) {
         let ctrl = Arc::clone(&self.ctrl);
         let target = self.selected_target.clone();
@@ -312,6 +379,19 @@ impl eframe::App for Ds100StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let snap = self.ctrl.snapshot();
         self.poll_background_results(ctx, &snap);
+        if snap.connected {
+            if !self.siggen_synced {
+                if let Some(st) = &snap.scope_state {
+                    self.siggen_wave = st.gen_wave.min(4);
+                    self.siggen_freq_hz = st.gen_freq_hz.max(1);
+                    self.siggen_amp_v = st.gen_amp_v.clamp(0.1, 3.0);
+                    self.siggen_duty_pct = st.gen_duty_pct.clamp(1.0, 99.0);
+                    self.siggen_synced = true;
+                }
+            }
+        } else {
+            self.siggen_synced = false;
+        }
 
         if self.active_tab == ActiveTab::Live {
             self.update_screen_texture(ctx, &snap);

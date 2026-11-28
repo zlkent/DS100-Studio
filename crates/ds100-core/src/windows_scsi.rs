@@ -25,14 +25,14 @@ fn validate_and_calc_transfer_len(cdb: &[u8; 16]) -> Result<usize, ProtocolError
     let arg1 = u16::from_le_bytes([cdb[10], cdb[11]]);
     let arg2 = u16::from_le_bytes([cdb[12], cdb[13]]);
     let arg3 = u16::from_le_bytes([cdb[14], cdb[15]]);
-    if opcode != 0xC0 || !(1..=9).contains(&command) || version != 1 || flags != 0 {
+    if opcode != 0xC0 || !(1..=10).contains(&command) || version != 1 || flags != 0 {
         return Err(ProtocolError::Transport(
             "The transport rejected a command outside the remote protocol.".into(),
         ));
     }
     let transfer_len = if command == 7 && (1..=4076).contains(&arg0) && (arg1 | arg2 | arg3) == 0 {
         HEADER_SIZE + arg0 as usize
-    } else if command == 3 || command == 9 {
+    } else if command == 3 || command == 9 || command == 10 {
         4096
     } else {
         MAX_PAYLOAD + HEADER_SIZE
