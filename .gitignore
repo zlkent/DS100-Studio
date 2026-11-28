@@ -1,0 +1,11 @@
+/target/
+/**/*.rs.bk
+*.pdb
+/firmware-output/
+/firmware-port/
+/firmware/
+/固件/
+/screenshots/
+.DS_Store
+Thumbs.db
+

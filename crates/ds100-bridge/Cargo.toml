@@ -1,0 +1,21 @@
+[package]
+name = "ds100-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Single-connection device worker and Axum HTTP bridge API for ALIENTEK DS100."
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+ds100-core = { path = "../ds100-core" }
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ureq.workspace = true

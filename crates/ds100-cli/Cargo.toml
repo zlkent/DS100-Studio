@@ -1,0 +1,17 @@
+[package]
+name = "ds100-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI and headless HTTP bridge client for AI skills and automation controlling ALIENTEK DS100."
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+ds100-bridge = { path = "../ds100-bridge" }
+ds100-core = { path = "../ds100-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ureq.workspace = true

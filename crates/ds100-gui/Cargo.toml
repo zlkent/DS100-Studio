@@ -1,0 +1,22 @@
+[package]
+name = "ds100-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Modern native Rust egui/eframe desktop studio for ALIENTEK DS100 with embedded AI HTTP bridge."
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+ds100-bridge = { path = "../ds100-bridge" }
+ds100-core = { path = "../ds100-core" }
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+image.workspace = true
+rfd.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

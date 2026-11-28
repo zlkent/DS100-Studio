@@ -1,0 +1,20 @@
+[package]
+name = "ds100-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core protocol, Windows SPTI SCSI transport, simulator, CSV loader, DSP analyzer, and rle7 firmware patcher for ALIENTEK DS100."
+
+[dependencies]
+crc32fast.workspace = true
+csv.workspace = true
+encoding_rs.workspace = true
+hex.workspace = true
+image.workspace = true
+regex.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
