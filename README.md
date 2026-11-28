@@ -15,7 +15,7 @@ Designed for both **interactive desktop use** and **AI-assisted hardware debuggi
 ## Key Features
 
 - **Three Operating Modes**
-  1. **Live USB Remote Control (`D1RM` / `DRW1`)**: Communicates over SCSI vendor CDB `0xC0` (Windows driverless **SPTI** and Linux native **`SG_IO`**) with compatible `rle7` / `R11` firmware—no Zadig/WinUSB driver replacement needed. Streams 480×320 screens at ~28–30 FPS (~4–5 ms median RTT on Windows), maps 16 ergonomic quick actions (`auto`, `run_pause`, `channel`, `center_exit`, `time_up/down`, `range_up/down`, `left/right/up/down`, double-taps), and exposes native `P`/`A`/`M`/`E` keys + dual rotary wheels.
+  1. **Live USB Remote Control (`D1RM` / `DRW1` + `WAVE_READ`)**: Communicates over SCSI vendor CDB `0xC0` (Windows driverless **SPTI** and Linux native **`SG_IO`**) with compatible `rle7` / `R11` firmware—no Zadig/WinUSB driver replacement needed. Streams 480×320 screens at ~28–30 FPS (~4–5 ms median RTT on Windows), maps 16 ergonomic quick actions (`auto`, `run_pause`, `channel`, `center_exit`, `time_up/down`, `range_up/down`, `left/right/up/down`, double-taps), exposes native `P`/`A`/`M`/`E` keys + dual rotary wheels, and on **V5.4 (`rle7-v54`)** additionally streams calibrated live DMA samples via `CMD_WAVE_READ` (`"waveform"`).
   2. **Stock USB Drive Offline Analyzer (No Flashing Required)**: Discovers mounted `ATK-DSO` flash drives on Windows, Linux, and macOS, loads `.csv` and `.bmp` files asynchronously, and renders interactive time-domain plots, dual cursors (`Δt`, `1/Δt`), cached FFT spectra, and full DSP metrics (`Vpp`, `Vrms`, `AC RMS`, frequency, duty cycle, rise/fall time, overshoot, THD, dual-channel phase difference, and automatic anomaly warnings).
   3. **Built-in Interactive Simulator (`--demo`)**: Run the entire GUI, CLI, HTTP Bridge, and DSP closed loop on Windows, Linux, and macOS even without physical hardware connected.
 
@@ -29,7 +29,7 @@ Designed for both **interactive desktop use** and **AI-assisted hardware debuggi
 
 - **Multi-Version `rle7` Firmware Patch Wizard & Inspector**
   - Built-in 128-byte block obfuscation codec, SHA-256 verification, and vector-table inspector (`atk_dso*.bin`).
-  - Supports **V4.8** (`assets/firmware/rle7/`, HW 2.4 / Bootloader 4.0) and ported **V5.4** (`assets/firmware/rle7-v54/`, build `background-pc-rle7-v54`, `455,040 B` <= 512 KiB Flash ceiling, verified on real HW 2.5 / Bootloader 5.0 hardware).
+  - Supports **V4.8** (`assets/firmware/rle7/`, HW 2.4 / Bootloader 4.0) and enhanced **V5.4** (`assets/firmware/rle7-v54/`, build `background-pc-rle7-v54`, `457,088 B` <= 512 KiB Flash ceiling, native `WAVE_READ` data streaming + automatic SC/TC/EN USB menu localization).
   - *No proprietary vendor firmware images are distributed in this repository.*
 
 ---

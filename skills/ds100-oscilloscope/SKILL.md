@@ -59,10 +59,11 @@ ds100-cli inspect
 ```
 Then **use `read_file` on the returned `screenshot.path`** to visually examine the 480×320 oscilloscope display (timebase, vertical scale, trigger level, waveform shape, ringing, clipping, noise, or menu state).
 
-> **Important Note on `rle7` Firmware**:
-> The upstream `rle7` patch streams the 480×320 display (`DRW1`) and accepts remote keys/wheels (`INPUT_STATE`), while `WAVE_READ` (`waveform`) may report `supported: false` on stock-based `rle7`. In that case:
-> 1. Rely on `inspect` (`screenshot.path` via `read_file` + `trace_summary` pixel metrics); AND/OR
-> 2. When the user saves a `.csv` to the `ATK-DSO` flash drive, run `ds100-cli csv-analyze <path>` for exact physical voltage/time/FFT measurements.
+> **Firmware Capability (`rle7-v54` vs upstream `rle7`)**:
+> - **V5.4 (`rle7-v54`)** supports BOTH 480×320 `DRW1` screen streaming + `INPUT_STATE` controls AND **native hardware waveform data streaming (`CMD_WAVE_READ`, capability `"waveform"`)**, so `ds100-cli waveform` and `ds100-cli inspect` return real calibrated DMA samples directly without relying solely on screenshots or CSV export. It also switches the on-device USB menu language automatically (`简体中文` / `繁體中文` / `English`).
+> - **Upstream V4.8 (`rle7`)** supports `DRW1` screen streaming + `INPUT_STATE` controls, while `WAVE_READ` (`waveform`) may report `supported: false`. In that case:
+>   1. Rely on `inspect` (`screenshot.path` via `read_file` + `trace_summary` pixel metrics); AND/OR
+>   2. When the user saves a `.csv` to the `ATK-DSO` flash drive, run `ds100-cli csv-analyze <path>` for exact physical voltage/time/FFT measurements.
 
 ### 4. Adjust Oscilloscope Parameters & Re-Inspect
 If the signal is off-screen, too dense, too sparse, or untriggered, adjust via `action`:
@@ -141,4 +142,4 @@ The JSON output provides `v_pp`, `v_max`, `v_min`, `v_avg`, `v_rms`, `v_ac_rms`,
 - **NEVER** open the `ATK-DSO` raw SCSI volume directly when `ds100-gui` or `ds100-cli serve` is already running; always go through the bridge.
 - **Firmware Compatibility**:
   - `assets/firmware/rle7/patch.json` is strictly for official V4.8 (HW 2.4 / Bootloader 4.0).
-  - `assets/firmware/rle7-v54/patch.json` is ported & verified on physical HW 2.5 / Bootloader 5.0 / V5.4 hardware (`ecaf9f39...`, build `background-pc-rle7-v54`, `455,040 B` <= 512 KiB flash ceiling, ~28.8 FPS `draw-stream`). Always advise the user to back up personal waveforms and keep official `atk_dso_v_5_4.bin` ready for bootloader recovery (`A + long-press P`).
+  - `assets/firmware/rle7-v54/patch.json` is ported & verified for HW 2.5 / Bootloader 5.0 / V5.4 hardware (`ecaf9f39...`, build `background-pc-rle7-v54`, `457,088 B` <= 512 KiB flash ceiling, `"capabilities":["screen","input","waveform"]`, ~28.8 FPS `draw-stream` + live `WAVE_READ` + auto ZH/EN USB menu). Always advise the user to back up personal waveforms and keep official `atk_dso_v_5_4.bin` ready for bootloader recovery (`A + long-press P`).

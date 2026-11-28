@@ -32,7 +32,7 @@ fn validate_and_calc_transfer_len(cdb: &[u8; 16]) -> Result<usize, ProtocolError
     }
     let transfer_len = if command == 7 && (1..=4076).contains(&arg0) && (arg1 | arg2 | arg3) == 0 {
         HEADER_SIZE + arg0 as usize
-    } else if command == 9 {
+    } else if command == 3 || command == 9 {
         4096
     } else {
         MAX_PAYLOAD + HEADER_SIZE

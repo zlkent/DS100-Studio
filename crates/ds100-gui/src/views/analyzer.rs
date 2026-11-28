@@ -150,6 +150,33 @@ impl AnalyzerState {
         self.apply_bundle(bundle);
     }
 
+    pub fn load_live_waveform(&mut self, wave: ds100_core::WaveData, source_label: &str) {
+        let mut column_names = vec!["Time".to_string()];
+        let mut probe_factors = std::collections::BTreeMap::new();
+        let mut source_units = std::collections::BTreeMap::new();
+        for &ch in wave.channels.keys() {
+            column_names.push(if ch == 0 { "CH A".into() } else { "CH B".into() });
+            probe_factors.insert(ch, 1.0);
+            source_units.insert(ch, "V".to_string());
+        }
+        let wf = CsvWaveform {
+            format: "DS100-WAVE-READ".into(),
+            source: source_label.to_string(),
+            sample_rate_hz: (wave.dt_s > 0.0).then_some(1.0 / wave.dt_s),
+            sample_count: wave.sample_count,
+            xlabel: "Time (s)".into(),
+            ylabel: "Voltage (V)".into(),
+            column_names,
+            probe_factors,
+            source_units,
+            units_verified: true,
+            time_s: wave.time_s,
+            channels: wave.channels,
+        };
+        let bundle = build_waveform_bundle(wf);
+        self.apply_bundle(bundle);
+    }
+
     pub fn load_path_async(&self, path: PathBuf, ctx: &egui::Context) {
         if self
             .loading_file
@@ -230,6 +257,30 @@ pub fn render(app: &mut Ds100StudioApp, ui: &mut egui::Ui) {
             |ui| {
                 card_frame().show(ui, |ui| {
                     section_heading(ui, "波形文件与示例");
+                    let snap = app.ctrl.snapshot();
+                    let wave_supported = snap.connected
+                        && snap
+                            .device_info
+                            .as_ref()
+                            .is_some_and(|i| i.capabilities.iter().any(|c| c == "waveform"));
+                    if wave_supported {
+                        let fetching = app.live_wave_fetching.load(Ordering::Relaxed);
+                        if ui
+                            .add_enabled(
+                                !fetching,
+                                egui::Button::new(if fetching {
+                                    "📡 正在拉取实时波形..."
+                                } else {
+                                    "📡 拉取实时波形 (WAVE_READ)"
+                                })
+                                .min_size(egui::vec2(ui.available_width(), 30.0)),
+                            )
+                            .clicked()
+                        {
+                            app.fetch_live_waveform_async(ui.ctx(), true);
+                        }
+                        ui.add_space(4.0);
+                    }
                     if ui
                         .add_sized([ui.available_width(), 30.0], egui::Button::new("📂 打开本地 CSV / BMP"))
                         .clicked()

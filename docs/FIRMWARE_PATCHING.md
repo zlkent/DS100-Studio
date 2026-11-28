@@ -14,7 +14,7 @@
 | Target Hardware / Bootloader | Patch Directory | Base Firmware Required | Base Size | Base SHA-256 | Output Size | Flash Ceiling (512 KiB) | Target SHA-256 | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **HW 2.4 / BL 4.0 / V4.8** | `assets/firmware/rle7/` | Official V4.8 (auto-fetchable or local) | `427,752` B | `5030073c8ffe006d3727e4c13b80ca4aa89c3898a539ae7d4e4a2bf8bb216776` | `457,344` B | `458,752` B | `23fa1a0fe59254cc1acc3e6591fd0849d432f62136166651be3f5d63496ec13e` | Upstream `background-pc-rle7` |
-| **HW 2.5 / BL 5.0 / V5.4** | `assets/firmware/rle7-v54/` | Local Official V5.4 (`atk_dso_v_5_4.bin`) | `428,160` B | `ecaf9f390dd4521f020baed55f90a30e5c85cd65001192732e33ee0e581452eb` | `455,040` B | `458,752` B | `1c03f5e478d761a366774320e00a13015216cc9589116d436a55b2154c1001be` | Ported `background-pc-rle7-v54`, **verified on live HW 2.5 / BL 5.0 hardware** |
+| **HW 2.5 / BL 5.0 / V5.4** | `assets/firmware/rle7-v54/` | Local Official V5.4 (`atk_dso_v_5_4.bin`) | `428,160` B | `ecaf9f390dd4521f020baed55f90a30e5c85cd65001192732e33ee0e581452eb` | `457,088` B | `458,752` B | `219c82c906ff756577022fefd1f16d7c547d9414249c5e4da247beec28796620` | Ported `background-pc-rle7-v54` (`screen`, `input`, **`waveform`**), **verified on HW 2.5 / BL 5.0** |
 
 `prepare_rle7_from_base` enforces exact `base_size`, `base_sha256`, `payload_sha256`, every original `before` byte slice, the 512 KiB Flash ceiling (`0x08080000 - 0x08010000 = 458,752 B`), and the final `target_sha256` before writing the output `.bin`.
 
@@ -73,8 +73,11 @@ Official V5.4 (`428,160 B`) grew `+408` bytes compared to V4.8 (`427,752 B`), sh
   - Waveform widget vtable (`0x08072840 -> 0x080729E0`): delta `+0x1A0` (`+416 B`)
 - **SRAM Shifts**:
   - `USB_ACTIVE` / `USB_FLAG` (`0x200213F0 -> 0x200213F4`), `BOT_STATE`/`USB_STATE` (`+4`), `NATIVE_TICKS` (`0x20027E90 -> 0x20027E94`), capture ready flag ptr (`0x20027E98 -> 0x20027E9C`), heap bounds (`+4`), while `0x2002BEA4..0x2002FFFF` (LCD DMA descriptors, SCSI buffers, initial SP `0x2002FF90`) remained at `+0`.
+- **V5.4 Enhancements (`WAVE_READ` + Trilingual USB Menu)**:
+  - **Native Hardware Waveform Data Stream (`CMD_WAVE_READ`, command `3`)**: Reads DMA ring buffers via the active capture `vtable[1]` across all 4 DMA/interleave modes along with `scope + 0x1c` sampling rate and channel calibration (`cal_a` / `cal_b`), returning the standard 40-byte header + channel-major `u8` samples directly to the host (without requiring screen-pixel reconstruction).
+  - **Automatic USB Menu Localization**: Reads the active DS100 language setting (`0x20020019`: `0 = 简体中文`, `1 = 繁體中文`, `2 = English`) dynamically using glyphs verified against V5.4's built-in font table (`0x08062E8C`), automatically switching the on-device USB settings menu title, options, status messages, and wheel/key hints to match the oscilloscope UI language.
 - **Stage Placement & Size Budget**:
-  - Appended right after V5.4 base end at `0x08078880` (`Stage 0 idle-fastpath`) through `0x0807F180` (`Stage 12 steady-writer`), omitting uncalled experimental stages (`acquisition-timing`, `native-rearm-timing`) to fit cleanly within 512 KiB Flash (`455,040 B` vs `458,752 B`, **`3,712 B` headroom**).
+  - Appended right after V5.4 base end at `0x08078880` (`Stage 0 idle-fastpath`) through `0x0807F94C` (`Stage 12 steady-writer`), omitting uncalled experimental stages (`acquisition-timing`, `native-rearm-timing`) to fit cleanly within 512 KiB Flash (`457,088 B` vs `458,752 B`, **`1,664 B` headroom**).
 - **Verification**:
   - Verified all 32 base-image patch points, 12 trampoline `+4` returns, 11 inter-stage hook chains, and full literal-pool relocation with Capstone ARM Thumb-2 disassembly (`0` unshifted V4.8 addresses remaining).
   - Verified live on physical **ALIENTEK DS100 (HW 2.5 / Bootloader 5.0 / V5.4)**: achieves `draw-stream` mode at **~28.8 FPS** and **4.3 ms RTT p50** in DS100 Studio.

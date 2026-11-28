@@ -272,6 +272,87 @@ pub fn render(app: &mut Ds100StudioApp, ui: &mut egui::Ui, ctx: &egui::Context, 
                         });
                     });
 
+                    // Live WAVE_READ stream card (when firmware declares "waveform" capability)
+                    let wave_supported = snap.connected
+                        && snap
+                            .device_info
+                            .as_ref()
+                            .is_some_and(|i| i.capabilities.iter().any(|c| c == "waveform"));
+                    if wave_supported {
+                        ui.add_space(8.0);
+                        card_frame().show(ui, |ui| {
+                            section_heading(ui, "实时波形数据流 (WAVE_READ)");
+                            let fetching = app.live_wave_fetching.load(Ordering::Relaxed);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !fetching,
+                                        egui::Button::new(if fetching {
+                                            "⏳ 拉取中..."
+                                        } else {
+                                            "📡 拉取实时波形"
+                                        }),
+                                    )
+                                    .clicked()
+                                {
+                                    app.fetch_live_waveform_async(ctx, false);
+                                }
+                                ui.checkbox(&mut app.live_wave_auto, "自动刷新 (4Hz)");
+                                if ui
+                                    .add_enabled(
+                                        app.last_live_wave.is_some(),
+                                        egui::Button::new("📊 送入波形分析 / FFT"),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(wave) = app.last_live_wave.clone() {
+                                        app.analyzer_state
+                                            .load_live_waveform(wave, "实时数据流 (WAVE_READ)");
+                                        app.active_tab = crate::app::ActiveTab::Analyzer;
+                                    }
+                                }
+                            });
+                            if let Some(analysis) = &app.last_live_analysis {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "点数: {}   采样率: {:.2} kSa/s",
+                                        analysis.sample_count,
+                                        analysis.sample_rate_hz / 1000.0
+                                    ))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
+                                for (name, ch) in &analysis.channels {
+                                    let freq_str = ch
+                                        .freq_hz
+                                        .map(|f| format!("{f:.1} Hz"))
+                                        .unwrap_or_else(|| "--".into());
+                                    let duty_str = ch
+                                        .duty_cycle_pct
+                                        .map(|d| format!("{d:.1}%"))
+                                        .unwrap_or_else(|| "--".into());
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{name}: Vpp {:.3}V  Vrms {:.3}V  Freq {freq_str}  Duty {duty_str}",
+                                            ch.v_pp, ch.v_rms
+                                        ))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(ACCENT_BLUE),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("点击「拉取实时波形」或开启自动刷新，直接读取 DMA 原始采样与标定系数。")
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                    }
+
                     // Card 3: Simulator signal presets (only in simulator mode)
                     if snap.mode == "simulator" {
                         ui.add_space(8.0);

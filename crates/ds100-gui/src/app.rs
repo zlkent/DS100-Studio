@@ -56,6 +56,15 @@ pub struct Ds100StudioApp {
     // Shared toast / async status
     pub toast: Arc<Mutex<Option<ToastMessage>>>,
 
+    // Live hardware WAVE_READ state
+    pub live_wave_fetching: Arc<AtomicBool>,
+    pub pending_live_wave:
+        Arc<Mutex<Option<(Result<ds100_bridge::WaveformResponse, String>, bool)>>>,
+    pub last_live_wave: Option<ds100_core::WaveData>,
+    pub last_live_analysis: Option<ds100_core::WaveformAnalysis>,
+    pub live_wave_auto: bool,
+    pub last_live_wave_poll: std::time::Instant,
+
     // View states
     pub analyzer_state: views::analyzer::AnalyzerState,
     pub firmware_state: views::firmware::FirmwareWizardState,
@@ -95,6 +104,12 @@ impl Ds100StudioApp {
             sim_ch_a: SignalConfig::default_ch_a(),
             sim_ch_b: SignalConfig::default_ch_b(),
             toast: Arc::new(Mutex::new(None)),
+            live_wave_fetching: Arc::new(AtomicBool::new(false)),
+            pending_live_wave: Arc::new(Mutex::new(None)),
+            last_live_wave: None,
+            last_live_analysis: None,
+            live_wave_auto: false,
+            last_live_wave_poll: std::time::Instant::now(),
             analyzer_state: views::analyzer::AnalyzerState::new(),
             firmware_state: views::firmware::FirmwareWizardState::new(),
         };
@@ -186,7 +201,55 @@ impl Ds100StudioApp {
         if let Some(files) = self.pending_files.lock().unwrap().take() {
             self.analyzer_state.device_files = files;
         }
+        if let Some((res, open_in_analyzer)) = self.pending_live_wave.lock().unwrap().take() {
+            match res {
+                Ok(resp) if resp.supported => {
+                    self.last_live_analysis = resp.analysis;
+                    if let Some(wave) = resp.raw {
+                        self.last_live_wave = Some(wave.clone());
+                        if open_in_analyzer {
+                            self.analyzer_state
+                                .load_live_waveform(wave, "实时数据流 (WAVE_READ)");
+                            self.active_tab = ActiveTab::Analyzer;
+                            self.set_toast("已拉取实时波形数据流", false);
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    self.live_wave_auto = false;
+                    self.set_toast(
+                        resp.reason
+                            .unwrap_or_else(|| "当前固件不支持原生 WAVE_READ 数据流".into()),
+                        true,
+                    );
+                }
+                Err(err) => {
+                    self.live_wave_auto = false;
+                    self.set_toast(err, true);
+                }
+            }
+        }
         self.analyzer_state.poll_async_load(ctx);
+    }
+
+    pub fn fetch_live_waveform_async(&self, ctx: &egui::Context, open_in_analyzer: bool) {
+        if self
+            .live_wave_fetching
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let ctrl = Arc::clone(&self.ctrl);
+        let flag = Arc::clone(&self.live_wave_fetching);
+        let pending = Arc::clone(&self.pending_live_wave);
+        let ctx = ctx.clone();
+        self.rt.spawn(async move {
+            let res = ctrl.read_waveform(2000, 3, "gui").await;
+            *pending.lock().unwrap() = Some((res, open_in_analyzer));
+            flag.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
     }
 
     pub fn connect_selected(&self, ctx: &egui::Context) {
@@ -252,6 +315,17 @@ impl eframe::App for Ds100StudioApp {
 
         if self.active_tab == ActiveTab::Live {
             self.update_screen_texture(ctx, &snap);
+            if self.live_wave_auto
+                && snap.connected
+                && snap
+                    .device_info
+                    .as_ref()
+                    .is_some_and(|i| i.capabilities.iter().any(|c| c == "waveform"))
+                && self.last_live_wave_poll.elapsed() >= std::time::Duration::from_millis(250)
+            {
+                self.last_live_wave_poll = std::time::Instant::now();
+                self.fetch_live_waveform_async(ctx, false);
+            }
             if snap.connected && snap.streaming {
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
