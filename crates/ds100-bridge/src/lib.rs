@@ -1610,18 +1610,18 @@ impl BridgeController {
                     })?
                 };
                 let t: Box<dyn Transport> =
-                    Box::new(ScsiTransport::open(&target, 12).map_err(|e| e.to_string())?);
+                    Box::new(ScsiTransport::open(&target, 3).map_err(|e| e.to_string())?);
                 Ok((Client::new(t), "usb".to_string(), Some(target)))
             }
             _ => {
                 // auto: try USB first, then fall back to error unless drive is explicitly "simulator"
                 if let Some(d) = drive {
                     let t: Box<dyn Transport> =
-                        Box::new(ScsiTransport::open(d, 12).map_err(|e| e.to_string())?);
+                        Box::new(ScsiTransport::open(d, 3).map_err(|e| e.to_string())?);
                     return Ok((Client::new(t), "usb".to_string(), Some(d.to_string())));
                 }
                 if let Some(d) = find_atk_drives().into_iter().next() {
-                    if let Ok(scsi) = ScsiTransport::open(&d, 12) {
+                    if let Ok(scsi) = ScsiTransport::open(&d, 3) {
                         let t: Box<dyn Transport> = Box::new(scsi);
                         return Ok((Client::new(t), "usb".to_string(), Some(d)));
                     }

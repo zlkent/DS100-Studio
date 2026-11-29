@@ -4,16 +4,16 @@
   "build": "background-pc-rle7-v54",
   "base_sha256": "ecaf9f390dd4521f020baed55f90a30e5c85cd65001192732e33ee0e581452eb",
   "base_size": 428160,
-  "target_sha256": "7560134e235492c9c750bd13fdec163558d18b6eea1e6e5ec972691e2811bfe5",
-  "target_size": 458368,
+  "target_sha256": "a61ac987918ea0da00513e5ab3f379ad665a864fdbc9fbe60450141d017189c0",
+  "target_size": 457856,
   "payload_file": "rle7-v54-payload.bin",
-  "payload_sha256": "fe0224751257e61a8713b47dc7c9062b8880b593477646f7b0dda2f898abd2e5",
-  "changed_original_bytes": 118,
+  "payload_sha256": "e784245d4b7023b32eb2c3432af56bd9601a4198e04614a5ef0996f5d2ae1982",
+  "changed_original_bytes": 131,
   "edits": [
     {
       "offset": 782,
       "before": "00f00cf8",
-      "after": "6ef0a3fc"
+      "after": "6ef0a3fb"
     },
     {
       "offset": 18640,
@@ -23,32 +23,32 @@
     {
       "offset": 19344,
       "before": "22f061f8",
-      "after": "6af032f8"
+      "after": "69f032ff"
     },
     {
       "offset": 19684,
       "before": "21f07dff",
-      "after": "69f092ff"
+      "after": "69f092fe"
     },
     {
       "offset": 28508,
       "before": "fef715fa",
-      "after": "67f06afe"
+      "after": "67f06afd"
     },
     {
       "offset": 28526,
       "before": "c9698847",
-      "after": "67f075fd"
+      "after": "67f06dfc"
     },
     {
       "offset": 65826,
       "before": "d54a0b68",
-      "after": "5ef0d9bc"
+      "after": "5ef0d1bb"
     },
     {
       "offset": 132608,
       "before": "10b582b0",
-      "after": "48f092bb"
+      "after": "48f0c4bb"
     },
     {
       "offset": 132946,
@@ -63,62 +63,62 @@
     {
       "offset": 182898,
       "before": "f8b4ec4a",
-      "after": "42f0d5b8"
+      "after": "41f0d5bf"
     },
     {
       "offset": 183624,
       "before": "10b51446",
-      "after": "41f01abf"
+      "after": "41f01abe"
     },
     {
       "offset": 185176,
       "before": "70b5ff4e",
-      "after": "41f044bc"
+      "after": "41f044bb"
     },
     {
       "offset": 186034,
       "before": "2de9f04f",
-      "after": "41f06fba"
+      "after": "41f06fb9"
     },
     {
       "offset": 186136,
       "before": "2de9ff4f",
-      "after": "41f046ba"
+      "after": "41f046b9"
     },
     {
       "offset": 187088,
       "before": "d5f75ffe",
-      "after": "40f032f8"
+      "after": "3ff02aff"
     },
     {
       "offset": 188106,
       "before": "10f007b9",
-      "after": "3ff051be"
+      "after": "3ff049bd"
     },
     {
       "offset": 188166,
       "before": "d6f716f9",
-      "after": "3ff06bfe"
+      "after": "3ff063fd"
     },
     {
       "offset": 190626,
       "before": "2de9f047",
-      "after": "40f03bb9"
+      "after": "40f033b8"
     },
     {
       "offset": 190782,
       "before": "d4f723bf",
-      "after": "3ff033b9"
+      "after": "3ff02bb8"
     },
     {
       "offset": 191036,
       "before": "d4f7a4be",
-      "after": "3ff0b4b8"
+      "after": "3ef0acbf"
     },
     {
       "offset": 191598,
       "before": "08467047",
-      "after": "3ff017bf"
+      "after": "3ff00fbe"
     },
     {
       "offset": 217852,
@@ -161,14 +161,29 @@
       "after": "00bf"
     },
     {
+      "offset": 219296,
+      "before": "01f089f8",
+      "after": "33f058fa"
+    },
+    {
+      "offset": 219330,
+      "before": "01f08df9",
+      "after": "00bf00bf"
+    },
+    {
+      "offset": 225478,
+      "before": "fff7dff9",
+      "after": "31f02ffe"
+    },
+    {
       "offset": 254204,
       "before": "70b50e46",
-      "after": "30f05ebd"
+      "after": "30f05ebc"
     },
     {
       "offset": 254288,
       "before": "70b50d46",
-      "after": "30f03ebd"
+      "after": "30f03ebc"
     }
   ]
 }
