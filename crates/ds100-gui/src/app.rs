@@ -58,6 +58,13 @@ pub struct Ds100StudioApp {
     pub siggen_duty_pct: f32,
     pub siggen_synced: bool,
 
+    // Hot-replug polling & detached floating log viewport state
+    pub last_drive_poll: std::time::Instant,
+    pub prev_connected: bool,
+    pub show_log_window: bool,
+    pub log_window_always_on_top: bool,
+    pub last_log_window_top: bool,
+
     // Shared toast / async status
     pub toast: Arc<Mutex<Option<ToastMessage>>>,
 
@@ -113,6 +120,11 @@ impl Ds100StudioApp {
             siggen_amp_v: 2.5,
             siggen_duty_pct: 50.0,
             siggen_synced: false,
+            last_drive_poll: std::time::Instant::now(),
+            prev_connected: snap.connected,
+            show_log_window: true,
+            log_window_always_on_top: false,
+            last_log_window_top: false,
             toast: Arc::new(Mutex::new(None)),
             live_wave_fetching: Arc::new(AtomicBool::new(false)),
             pending_live_wave: Arc::new(Mutex::new(None)),
@@ -189,6 +201,7 @@ impl Ds100StudioApp {
 
     fn poll_background_results(&mut self, ctx: &egui::Context, snap: &BridgeSnapshot) {
         if let Some(drives) = self.pending_drives.lock().unwrap().take() {
+            let prev_empty = self.available_drives.is_empty();
             self.available_drives = drives;
             if !self.has_auto_selected_drive {
                 self.has_auto_selected_drive = true;
@@ -198,6 +211,12 @@ impl Ds100StudioApp {
                 {
                     self.selected_target = self.available_drives[0].clone();
                 }
+            } else if !snap.connected && !self.available_drives.is_empty() && prev_empty {
+                self.selected_target = self.available_drives[0].clone();
+                self.set_toast(
+                    format!("检测到 USB 设备 ({})，点击「连接设备」即可连接", self.selected_target),
+                    false,
+                );
             } else if self.selected_target != "simulator"
                 && !self.available_drives.contains(&self.selected_target)
             {
@@ -392,6 +411,18 @@ impl eframe::App for Ds100StudioApp {
         } else {
             self.siggen_synced = false;
         }
+        if self.prev_connected && !snap.connected {
+            self.last_drive_poll = std::time::Instant::now();
+            self.refresh_drives_async(ctx, false);
+        }
+        self.prev_connected = snap.connected;
+        if !snap.connected && self.last_drive_poll.elapsed() >= std::time::Duration::from_secs(2) {
+            self.last_drive_poll = std::time::Instant::now();
+            self.refresh_drives_async(ctx, false);
+        }
+        if !snap.connected {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
 
         if self.active_tab == ActiveTab::Live {
             self.update_screen_texture(ctx, &snap);
@@ -469,6 +500,38 @@ impl eframe::App for Ds100StudioApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Floating activity log window toggle
+                        let log_btn = egui::Button::new(
+                            egui::RichText::new("📋 日志窗口")
+                                .size(12.0)
+                                .color(if self.show_log_window {
+                                    ACCENT_BLUE
+                                } else {
+                                    TEXT_PRIMARY
+                                })
+                                .strong(),
+                        )
+                        .fill(if self.show_log_window {
+                            ACCENT_BLUE.linear_multiply(0.18)
+                        } else {
+                            BG_CONTROL
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if self.show_log_window {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            },
+                        ));
+                        if ui
+                            .add(log_btn)
+                            .on_hover_text("开启/关闭独立的 AI 协同与操作日志悬浮窗")
+                            .clicked()
+                        {
+                            self.show_log_window = !self.show_log_window;
+                        }
+
                         // AI Bridge status badge
                         if let Some(port) = self.bridge_port {
                             let resp = ui.add(
@@ -641,6 +704,113 @@ impl eframe::App for Ds100StudioApp {
                 ActiveTab::Firmware => views::firmware::render(self, ui, ctx),
                 ActiveTab::Diagnostics => views::diagnostics::render(self, ui, ctx, &snap),
             });
+
+        self.render_log_viewport(ctx, &snap);
+    }
+}
+
+impl Ds100StudioApp {
+    fn render_log_viewport(&mut self, ctx: &egui::Context, snap: &BridgeSnapshot) {
+        if !self.show_log_window {
+            return;
+        }
+        let main_outer = ctx.input(|i| i.viewport().outer_rect);
+        let height = main_outer
+            .map(|r| r.height().clamp(520.0, 820.0))
+            .unwrap_or(680.0);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("AI 协同与设备操作日志 — DS100 Studio")
+            .with_inner_size([360.0, height])
+            .with_min_inner_size([280.0, 320.0]);
+        if let Some(outer) = main_outer {
+            builder = builder.with_position([outer.max.x + 12.0, outer.min.y]);
+        }
+        if self.log_window_always_on_top {
+            builder = builder.with_always_on_top();
+        }
+
+        let viewport_id = egui::ViewportId::from_hash_of("ds100_activity_log_window");
+        ctx.show_viewport_immediate(viewport_id, builder, |vctx, _class| {
+            if vctx.input(|i| i.viewport().close_requested()) {
+                self.show_log_window = false;
+                return;
+            }
+            if self.log_window_always_on_top != self.last_log_window_top {
+                self.last_log_window_top = self.log_window_always_on_top;
+                vctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                    if self.log_window_always_on_top {
+                        egui::WindowLevel::AlwaysOnTop
+                    } else {
+                        egui::WindowLevel::Normal
+                    },
+                ));
+            }
+            if snap.connected {
+                vctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().fill(BG_MAIN).inner_margin(egui::Margin::same(12.0)))
+                .show(vctx, |ui| {
+                    ui.horizontal(|ui| {
+                        section_heading(ui, "AI 协同与设备操作日志");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("清空").clicked() {
+                                self.ctrl.clear_logs();
+                            }
+                            ui.checkbox(&mut self.log_window_always_on_top, "置顶");
+                        });
+                    });
+                    let bridge_txt = self
+                        .bridge_port
+                        .map(|p| format!("http://127.0.0.1:{p}"))
+                        .unwrap_or_else(|| "Bridge 未启动".to_string());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{bridge_txt}  |  共 {} 条记录",
+                            snap.logs.len()
+                        ))
+                        .monospace()
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if snap.logs.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "暂无操作记录；AI Skill 调用、热插拔或参数控制会实时显示在此。",
+                                    )
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                                );
+                            } else {
+                                for entry in &snap.logs {
+                                    let col = if entry.ok { TEXT_PRIMARY } else { STATUS_RED };
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&entry.timestamp)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!("[{}]", entry.source))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(ACCENT_BLUE),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&entry.message).size(12.0).color(col),
+                                        );
+                                    });
+                                }
+                            }
+                        });
+                });
+        });
     }
 }
 

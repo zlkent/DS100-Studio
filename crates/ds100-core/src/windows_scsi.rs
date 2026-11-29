@@ -937,6 +937,9 @@ mod platform_impl {
             };
             if ok == 0 {
                 let err = unsafe { GetLastError() };
+                // Immediately release the Windows volume handle on device/I/O failure so PnP
+                // can tear down the unplugged stack cleanly and allow rapid USB re-plugging.
+                self.close();
                 return Err(ProtocolError::Transport(format!(
                     "The SCSI request failed (Win32 {err})."
                 )));

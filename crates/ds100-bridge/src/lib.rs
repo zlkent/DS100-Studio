@@ -12,8 +12,8 @@ use ds100_core::transport::{
 };
 use ds100_core::{
     analyze_waveform, ctrl_action, execute_action, execute_motion, find_atk_drives, Client,
-    DeviceInfo, DiagnosticsSnapshot, QuickActionId, ScopeState, ScsiTransport, SignalConfig,
-    WaveformAnalysis, SCREEN_HEIGHT, SCREEN_WIDTH,
+    DeviceInfo, DiagnosticsSnapshot, ProtocolError, QuickActionId, ScopeState, ScsiTransport,
+    SignalConfig, WaveformAnalysis, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -178,6 +178,11 @@ enum WorkerCmd {
         source: String,
         reply: oneshot::Sender<Result<ScopeState, String>>,
     },
+    #[cfg(test)]
+    ConnectTest {
+        transport: Box<dyn Transport>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -247,6 +252,11 @@ impl BridgeController {
 
     pub fn logs(&self) -> Vec<ActivityEntry> {
         self.logs.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn clear_logs(&self) {
+        self.logs.lock().unwrap().clear();
+        self.state.write().unwrap().logs.clear();
     }
 
     pub async fn connect(
@@ -792,6 +802,33 @@ impl BridgeController {
             g.last_error = None;
         };
 
+        let drop_on_transport_error = |client: &mut Option<Client<Box<dyn Transport>>>,
+                                       mode: &mut String,
+                                       drive: &mut Option<String>,
+                                       info: &mut Option<DeviceInfo>,
+                                       streaming: &mut bool,
+                                       fps: &mut f64,
+                                       err_msg: &str| {
+            if let Some(mut c) = client.take() {
+                c.close();
+            }
+            *mode = "disconnected".to_string();
+            *drive = None;
+            *info = None;
+            *streaming = true;
+            *fps = 0.0;
+            {
+                let mut g = self.state.write().unwrap();
+                g.frame_pixels = None;
+                g.scope_state = None;
+            }
+            self.push_log(
+                "usb",
+                format!("设备通信中断，已自动释放句柄（重插 USB 后即可重新连接）: {err_msg}"),
+                false,
+            );
+        };
+
         loop {
             let timeout = if client.is_some() && streaming {
                 Duration::from_millis(1)
@@ -825,6 +862,7 @@ impl BridgeController {
                                         current_mode = actual_mode.clone();
                                         current_drive = actual_drive.clone();
                                         current_info = Some(info.clone());
+                                        streaming = true;
                                         let init_scope_state = if info
                                             .capabilities
                                             .iter()
@@ -954,22 +992,31 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
-                            let r = execute_action(c, action, repeat, &|| false);
-                            if r.is_ok() {
-                                if let Ok(Some(px)) = c.screen(&|| false) {
-                                    publish_frame(
-                                        self,
-                                        Arc::new(px),
-                                        &mut frame_id,
-                                        &mut fps_window_start,
-                                        &mut fps_frames,
-                                        &mut current_fps,
-                                        &c.screen_mode,
-                                    );
+                            match execute_action(c, action, repeat, &|| false) {
+                                Ok(()) => {
+                                    if let Ok(Some(px)) = c.screen(&|| false) {
+                                        publish_frame(
+                                            self,
+                                            Arc::new(px),
+                                            &mut frame_id,
+                                            &mut fps_window_start,
+                                            &mut fps_frames,
+                                            &mut current_fps,
+                                            &c.screen_mode,
+                                        );
+                                    }
+                                    Ok(())
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    if matches!(e, ProtocolError::Transport(_)) {
+                                        transport_err = Some(msg.clone());
+                                    }
+                                    Err(msg)
                                 }
                             }
-                            r.map_err(|e| e.to_string())
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
                         };
@@ -984,6 +1031,17 @@ impl BridgeController {
                                 format!("动作 {} 失败: {e}", action.as_str()),
                                 false,
                             ),
+                        }
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
                         }
                         sync_state(
                             self,
@@ -1003,21 +1061,21 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
                             let mut active = 0u8;
-                            let r = (|| -> Result<(), String> {
+                            let r = (|| -> Result<(), ProtocolError> {
                                 for step in &steps {
-                                    let mask = keys_to_mask(&step.keys)?;
+                                    let mask = keys_to_mask(&step.keys)
+                                        .map_err(ProtocolError::Protocol)?;
                                     active = mask;
-                                    c.queue_input(mask, step.wheel1, step.wheel2)
-                                        .map_err(|e| e.to_string())?;
-                                    c.deliver_inputs(&|| false).map_err(|e| e.to_string())?;
-                                    c.input_pause(Duration::from_millis(step.hold_ms.min(2000)))
-                                        .map_err(|e| e.to_string())?;
+                                    c.queue_input(mask, step.wheel1, step.wheel2)?;
+                                    c.deliver_inputs(&|| false)?;
+                                    c.input_pause(Duration::from_millis(step.hold_ms.min(2000)))?;
                                 }
                                 if active != 0 {
-                                    c.queue_input(0, 0, 0).map_err(|e| e.to_string())?;
-                                    c.deliver_inputs(&|| false).map_err(|e| e.to_string())?;
+                                    c.queue_input(0, 0, 0)?;
+                                    c.deliver_inputs(&|| false)?;
                                 }
                                 Ok(())
                             })();
@@ -1025,20 +1083,29 @@ impl BridgeController {
                                 let _ = c.queue_input(0, 0, 0);
                                 let _ = c.flush_inputs();
                             }
-                            if r.is_ok() {
-                                if let Ok(Some(px)) = c.screen(&|| false) {
-                                    publish_frame(
-                                        self,
-                                        Arc::new(px),
-                                        &mut frame_id,
-                                        &mut fps_window_start,
-                                        &mut fps_frames,
-                                        &mut current_fps,
-                                        &c.screen_mode,
-                                    );
+                            match r {
+                                Ok(()) => {
+                                    if let Ok(Some(px)) = c.screen(&|| false) {
+                                        publish_frame(
+                                            self,
+                                            Arc::new(px),
+                                            &mut frame_id,
+                                            &mut fps_window_start,
+                                            &mut fps_frames,
+                                            &mut current_fps,
+                                            &c.screen_mode,
+                                        );
+                                    }
+                                    Ok(())
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    if matches!(e, ProtocolError::Transport(_)) {
+                                        transport_err = Some(msg.clone());
+                                    }
+                                    Err(msg)
                                 }
                             }
-                            r
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
                         };
@@ -1049,6 +1116,17 @@ impl BridgeController {
                                 true,
                             ),
                             Err(e) => self.push_log(&source, format!("输入失败: {e}"), false),
+                        }
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
                         }
                         sync_state(
                             self,
@@ -1068,8 +1146,15 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
-                            c.set_run(running).map_err(|e| e.to_string())
+                            c.set_run(running).map_err(|e| {
+                                let msg = e.to_string();
+                                if matches!(e, ProtocolError::Transport(_)) {
+                                    transport_err = Some(msg.clone());
+                                }
+                                msg
+                            })
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
                         };
@@ -1078,6 +1163,17 @@ impl BridgeController {
                             format!("设置运行状态: {running}"),
                             res.is_ok(),
                         );
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
+                        }
                         sync_state(
                             self,
                             &client,
@@ -1092,6 +1188,7 @@ impl BridgeController {
                         let _ = reply.send(res);
                     }
                     WorkerCmd::CaptureFrame { reply } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
                             match c.screen(&|| false) {
                                 Ok(Some(px)) => {
@@ -1114,11 +1211,39 @@ impl BridgeController {
                                         None => Err("No screen frame available yet.".into()),
                                     }
                                 }
-                                Err(e) => Err(e.to_string()),
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    if matches!(e, ProtocolError::Transport(_)) {
+                                        transport_err = Some(msg.clone());
+                                    }
+                                    Err(msg)
+                                }
                             }
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
                         };
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
+                            sync_state(
+                                self,
+                                &client,
+                                &current_mode,
+                                &current_drive,
+                                &current_info,
+                                streaming,
+                                frame_id,
+                                current_fps,
+                                res.as_ref().err().cloned(),
+                            );
+                        }
                         let _ = reply.send(res);
                     }
                     WorkerCmd::ReadWaveform {
@@ -1127,6 +1252,7 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
                             let supported = current_info
                                 .as_ref()
@@ -1170,13 +1296,30 @@ impl BridgeController {
                                             trace_summary: trace,
                                         })
                                     }
-                                    Err(e) => Err(e.to_string()),
+                                    Err(e) => {
+                                        let msg = e.to_string();
+                                        if matches!(e, ProtocolError::Transport(_)) {
+                                            transport_err = Some(msg.clone());
+                                        }
+                                        Err(msg)
+                                    }
                                 }
                             }
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
                         };
                         self.push_log(&source, "读取实时波形与 DSP 测量", res.is_ok());
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
+                        }
                         sync_state(
                             self,
                             &client,
@@ -1244,9 +1387,15 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c) = client.as_mut() {
-                            execute_motion(c, action, &stop_flag, &|| false)
-                                .map_err(|e| e.to_string())
+                            execute_motion(c, action, &stop_flag, &|| false).map_err(|e| {
+                                let msg = e.to_string();
+                                if matches!(e, ProtocolError::Transport(_)) {
+                                    transport_err = Some(msg.clone());
+                                }
+                                msg
+                            })
                         } else {
                             Err("No device connected.".into())
                         };
@@ -1255,6 +1404,17 @@ impl BridgeController {
                             format!("连续移动 {}", action.as_str()),
                             res.is_ok(),
                         );
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
+                        }
                         sync_state(
                             self,
                             &client,
@@ -1276,6 +1436,7 @@ impl BridgeController {
                         source,
                         reply,
                     } => {
+                        let mut transport_err = None;
                         let res = if let Some(c_dev) = client.as_mut() {
                             let supported = current_info
                                 .as_ref()
@@ -1284,7 +1445,13 @@ impl BridgeController {
                                 Err("Connected firmware does not declare `control` capability."
                                     .into())
                             } else {
-                                c_dev.scope_control(action, a, b, c).map_err(|e| e.to_string())
+                                c_dev.scope_control(action, a, b, c).map_err(|e| {
+                                    let msg = e.to_string();
+                                    if matches!(e, ProtocolError::Transport(_)) {
+                                        transport_err = Some(msg.clone());
+                                    }
+                                    msg
+                                })
                             }
                         } else {
                             Err("No DS100 device or simulator is connected.".into())
@@ -1299,6 +1466,17 @@ impl BridgeController {
                                 res.is_ok(),
                             );
                         }
+                        if let Some(msg) = transport_err {
+                            drop_on_transport_error(
+                                &mut client,
+                                &mut current_mode,
+                                &mut current_drive,
+                                &mut current_info,
+                                &mut streaming,
+                                &mut current_fps,
+                                &msg,
+                            );
+                        }
                         sync_state(
                             self,
                             &client,
@@ -1310,6 +1488,36 @@ impl BridgeController {
                             current_fps,
                             res.as_ref().err().cloned(),
                         );
+                        let _ = reply.send(res);
+                    }
+                    #[cfg(test)]
+                    WorkerCmd::ConnectTest { transport, reply } => {
+                        if let Some(mut c) = client.take() {
+                            c.close();
+                        }
+                        let mut c = Client::new(transport);
+                        let res = match c.info() {
+                            Ok(info) => {
+                                current_mode = "usb".to_string();
+                                current_drive = Some("E:".to_string());
+                                current_info = Some(info);
+                                streaming = true;
+                                client = Some(c);
+                                sync_state(
+                                    self,
+                                    &client,
+                                    &current_mode,
+                                    &current_drive,
+                                    &current_info,
+                                    streaming,
+                                    frame_id,
+                                    current_fps,
+                                    None,
+                                );
+                                Ok(())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        };
                         let _ = reply.send(res);
                     }
                 },
@@ -1342,8 +1550,24 @@ impl BridgeController {
                                 Ok(None) => {}
                                 Err(e) => {
                                     let msg = e.to_string();
-                                    streaming = false;
-                                    self.push_log("stream", format!("实时流中断: {msg}"), false);
+                                    if matches!(e, ProtocolError::Transport(_)) {
+                                        drop_on_transport_error(
+                                            &mut client,
+                                            &mut current_mode,
+                                            &mut current_drive,
+                                            &mut current_info,
+                                            &mut streaming,
+                                            &mut current_fps,
+                                            &msg,
+                                        );
+                                    } else {
+                                        streaming = false;
+                                        self.push_log(
+                                            "stream",
+                                            format!("实时流中断: {msg}"),
+                                            false,
+                                        );
+                                    }
                                     sync_state(
                                         self,
                                         &client,
@@ -1455,4 +1679,69 @@ pub fn list_atk_files_json(drive: Option<&str>) -> Result<serde_json::Value, Str
         "drive": root,
         "files": entries
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ds100_core::protocol::{make_response, CMD_INFO};
+    use std::sync::atomic::AtomicUsize;
+
+    struct UnplugAfterInfoTransport {
+        closed: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Transport for UnplugAfterInfoTransport {
+        fn exchange(&mut self, cdb: &[u8; 16]) -> Result<Vec<u8>, ProtocolError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let cmd = cdb[1];
+            let seq = u32::from_le_bytes(cdb[4..8].try_into().unwrap());
+            if cmd == CMD_INFO && n == 0 {
+                let json = br#"{"protocol":1,"model":"mock-usb","screen_width":480,"screen_height":320,"capabilities":["screen","control"]}"#;
+                return make_response(cmd, seq, json, false);
+            }
+            self.close();
+            Err(ProtocolError::Transport("The SCSI request failed (Win32 1167).".into()))
+        }
+
+        fn close(&mut self) {
+            self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_error_auto_disconnects_and_closes_handle() {
+        let ctrl = BridgeController::start();
+        ctrl.push_log("test", "entry 1", true);
+        assert_eq!(ctrl.logs().len(), 1);
+        ctrl.clear_logs();
+        assert!(ctrl.logs().is_empty());
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (reply, rx) = oneshot::channel();
+        ctrl.tx
+            .send(WorkerCmd::ConnectTest {
+                transport: Box::new(UnplugAfterInfoTransport {
+                    closed: Arc::clone(&closed),
+                    calls,
+                }),
+                reply,
+            })
+            .unwrap();
+        rx.await.unwrap().unwrap();
+        assert!(ctrl.snapshot().connected);
+
+        // Next screen poll or control call hits Win32 1167 transport error -> auto-disconnect & close handle
+        let err = ctrl.get_scope_state("test").await.unwrap_err();
+        assert!(err.contains("Win32 1167") || err.contains("No DS100 device"));
+        let snap = ctrl.snapshot();
+        assert!(!snap.connected);
+        assert_eq!(snap.mode, "disconnected");
+        assert!(snap.frame_pixels.is_none());
+        assert!(snap.scope_state.is_none());
+        assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
+        ctrl.shutdown();
+    }
 }

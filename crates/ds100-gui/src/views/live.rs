@@ -645,38 +645,6 @@ pub fn render(app: &mut Ds100StudioApp, ui: &mut egui::Ui, ctx: &egui::Context, 
                             });
                         });
                     }
-
-                    // Card 4: AI & user activity log
-                    ui.add_space(8.0);
-                    card_frame().show(ui, |ui| {
-                        section_heading(ui, "AI 协同与设备操作日志");
-                        if snap.logs.is_empty() {
-                            ui.label(
-                                egui::RichText::new("暂无操作记录；AI Skill 调用或按键操作会实时显示在此。")
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        } else {
-                            for entry in snap.logs.iter().rev().take(8) {
-                                let col = if entry.ok { TEXT_PRIMARY } else { STATUS_RED };
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&entry.timestamp)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(TEXT_MUTED),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!("[{}]", entry.source))
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(ACCENT_BLUE),
-                                    );
-                                    ui.label(egui::RichText::new(&entry.message).size(12.0).color(col));
-                                });
-                            }
-                        }
-                    });
                 });
             },
         );
