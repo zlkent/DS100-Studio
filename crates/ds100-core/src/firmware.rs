@@ -17,7 +17,7 @@ pub const V54_BASE_SHA256: &str =
     "ecaf9f390dd4521f020baed55f90a30e5c85cd65001192732e33ee0e581452eb";
 pub const V54_BASE_SIZE: usize = 428_160;
 pub const RLE7_V54_TARGET_SHA256: &str =
-    "f62b29c64d2e5b7a1db30414133324adfad8bb27ae975ac8ff4d7b97aa7b8618";
+    "7560134e235492c9c750bd13fdec163558d18b6eea1e6e5ec972691e2811bfe5";
 pub const RLE7_V54_TARGET_SIZE: usize = 458_368;
 pub const FLASH_512K_LIMIT: usize = 458_752;
 

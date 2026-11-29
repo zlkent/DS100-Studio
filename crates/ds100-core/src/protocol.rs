@@ -549,6 +549,7 @@ pub struct Client<T: Transport> {
     pub input_supported: bool,
     pub draw_config: Option<DrawStreamConfig>,
     pub draw_session: Option<DrawingSession>,
+    pub draw_retry_at: Option<Instant>,
     pub screen_mode: String,
     inputs: Mutex<VecDeque<(u8, i16, i16)>>,
     menu_transition: bool,
@@ -588,6 +589,7 @@ impl<T: Transport> Client<T> {
             input_supported: false,
             draw_config: None,
             draw_session: None,
+            draw_retry_at: None,
             screen_mode: "legacy".to_string(),
             inputs: Mutex::new(VecDeque::new()),
             menu_transition: false,
@@ -701,6 +703,7 @@ impl<T: Transport> Client<T> {
         self.stream_rows = None;
         self.draw_config = None;
         self.draw_session = None;
+        self.draw_retry_at = None;
         self.screen_mode = "legacy".to_string();
         self.menu_transition = false;
         self.input_keys = 0;
@@ -1173,19 +1176,28 @@ impl<T: Transport> Client<T> {
         {
             self.menu_transition = false;
         }
-        if self.draw_config.is_some() && !self.menu_transition {
+        if self.draw_config.is_some()
+            && !self.menu_transition
+            && self.draw_retry_at.is_none_or(|t| Instant::now() >= t)
+        {
             if self.draw_session.is_none() {
                 self.draw_session = Some(DrawingSession::new());
             }
             self.screen_mode = "draw-stream".to_string();
             match self.draw_next_frame(cancelled) {
-                Ok(res) => return Ok(res),
+                Ok(res) => {
+                    self.draw_retry_at = None;
+                    return Ok(res);
+                }
                 Err(ProtocolError::MenuTransition(_)) => return Ok(None),
                 Err(ProtocolError::DrawingUnavailable(_)) => {
-                    self.draw_config = None;
                     self.draw_session = None;
-                    self.screen_mode = "legacy".to_string();
-                    return self.screen(cancelled);
+                    self.draw_retry_at = Some(Instant::now() + Duration::from_millis(800));
+                    self.screen_mode = if self.stream_rows.is_some() {
+                        "screen-stream".to_string()
+                    } else {
+                        "legacy".to_string()
+                    };
                 }
                 Err(err) => return Err(err),
             }
@@ -1648,5 +1660,63 @@ mod tests {
         assert!((st.gen_duty_pct - 35.0).abs() < 1e-3);
         assert_eq!(st.sample_rate_hz, 200_000_000);
         assert!((st.backlight_pct - 80.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn drawing_unavailable_falls_back_temporarily_without_clearing_draw_config() {
+        struct HeapFullMockTransport;
+        impl Transport for HeapFullMockTransport {
+            fn exchange(&mut self, cdb: &[u8; 16]) -> Result<Vec<u8>, ProtocolError> {
+                let cmd = cdb[1];
+                let seq = u32::from_le_bytes(cdb[4..8].try_into().unwrap());
+                let a = u16::from_le_bytes(cdb[8..10].try_into().unwrap());
+                let b = u16::from_le_bytes(cdb[10..12].try_into().unwrap());
+                let c = u16::from_le_bytes(cdb[12..14].try_into().unwrap());
+                let d = u16::from_le_bytes(cdb[14..16].try_into().unwrap());
+                match cmd {
+                    CMD_INFO => {
+                        let json = br#"{"protocol":1,"model":"mock","screen_width":480,"screen_height":320,"capabilities":["screen"],"draw_stream":{"command":9,"packet_bytes":4096,"format":"DRW1","queue_bytes":16384},"screen_stream":{"command":5,"max_rows":16,"encoding":"rle565"}}"#;
+                        make_response(cmd, seq, json, false)
+                    }
+                    CMD_DRAW_STREAM => make_response(
+                        cmd,
+                        seq,
+                        b"The stock heap has no room for the drawing queue.",
+                        true,
+                    ),
+                    CMD_SCREEN_STREAM => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&1u32.to_le_bytes());
+                        p.extend_from_slice(&a.to_le_bytes());
+                        p.extend_from_slice(&b.to_le_bytes());
+                        p.extend_from_slice(&c.to_le_bytes());
+                        p.extend_from_slice(&d.to_le_bytes());
+                        p.push(ENC_RLE565);
+                        p.push(0);
+                        p.extend_from_slice(&0u16.to_le_bytes());
+                        let mut left = (c as usize) * (d as usize);
+                        while left > 0 {
+                            let run = left.min(0xFFFF) as u16;
+                            p.extend_from_slice(&run.to_le_bytes());
+                            p.extend_from_slice(&0x1234u16.to_le_bytes());
+                            left -= run as usize;
+                        }
+                        make_response(cmd, seq, &p, false)
+                    }
+                    _ => make_response(cmd, seq, b"unsupported", true),
+                }
+            }
+            fn close(&mut self) {}
+        }
+
+        let mut client = Client::new(HeapFullMockTransport);
+        client.info().unwrap();
+        assert!(client.draw_config.is_some());
+        let frame = client.screen(&|| false).unwrap().unwrap();
+        assert_eq!(frame.len(), SCREEN_WIDTH * SCREEN_HEIGHT);
+        assert!(frame.iter().all(|&px| px == 0x1234));
+        assert!(client.draw_config.is_some());
+        assert!(client.draw_retry_at.is_some());
+        assert_eq!(client.screen_mode, "screen-stream");
     }
 }
